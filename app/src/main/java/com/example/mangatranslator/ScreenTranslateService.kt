@@ -1,0 +1,283 @@
+package com.example.mangatranslator
+
+import android.annotation.SuppressLint
+import android.app.*
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Build
+import android.os.IBinder
+import android.view.*
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import kotlinx.coroutines.*
+import kotlin.math.abs
+
+class ScreenTranslateService : Service() {
+
+    companion object {
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_DATA = "data"
+        const val ACTION_STOP = "stop"
+        private const val CHANNEL = "manga_translate"
+        private const val NOTIF_ID = 1
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var wm: WindowManager
+    private var projection: MediaProjection? = null
+    private var capturer: ScreenCapturer? = null
+    private var ocr: JapaneseOcr? = null
+    private var translator: TextTranslator? = null
+    private var vision: GeminiVisionTranslator? = null
+    private var hybrid: GeminiHybridTranslator? = null
+
+    private var bubble: TextView? = null
+    private lateinit var bubbleParams: WindowManager.LayoutParams
+    private var resultView: View? = null
+    private var busy = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        wm = getSystemService(WindowManager::class.java)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        startForegroundCompat()
+
+        if (projection == null) {
+            val code = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
+            val data: Intent? = if (Build.VERSION.SDK_INT >= 33)
+                intent?.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+            else @Suppress("DEPRECATION") intent?.getParcelableExtra(EXTRA_DATA)
+            if (data == null) { stopSelf(); return START_NOT_STICKY }
+
+            val mpm = getSystemService(MediaProjectionManager::class.java)
+            val proj = mpm.getMediaProjection(code, data)
+            projection = proj
+            capturer = ScreenCapturer(this, proj) { scope.launch { stopSelf() } }
+            ocr = JapaneseOcr(if (JapaneseOcr.DEBUG_DUMP) DebugDump(this) else null)
+            translator = createTranslator()
+            showBubble()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun createTranslator(): TextTranslator {
+        val p = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val target = p.getString(Prefs.TARGET, "vi")!!
+        vision = null
+        hybrid = null
+        return when (p.getString(Prefs.ENGINE, "mlkit")) {
+            "cloud" -> GoogleCloudTranslator(p.getString(Prefs.API_KEY, "")!!, target)
+            // Đọc ảnh bằng Gemini; nếu lỗi sẽ quay về OCR + dịch offline
+            "gemini_vision" -> {
+                vision = GeminiVisionTranslator(
+                    p.getString(Prefs.GEMINI_KEY, "")!!,
+                    p.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL)!!,
+                    target
+                )
+                MlKitTranslator(target)
+            }
+            // Kết hợp: app tìm vị trí chữ, Gemini đọc + dịch ảnh cắt từng khung; lỗi thì dịch offline từ OCR
+            "gemini_hybrid" -> {
+                hybrid = GeminiHybridTranslator(
+                    p.getString(Prefs.GEMINI_KEY, "")!!,
+                    p.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL)!!,
+                    target,
+                    ocr?.debug
+                )
+                MlKitTranslator(target)
+            }
+            "gemini" -> FallbackTranslator(
+                GeminiTranslator(
+                    p.getString(Prefs.GEMINI_KEY, "")!!,
+                    p.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL)!!,
+                    target
+                ),
+                MlKitTranslator(target)
+            ) { why -> toast("Gemini lỗi → dịch offline. ($why)") }
+            else -> MlKitTranslator(target)
+        }
+    }
+
+    private fun startForegroundCompat() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL, "Dịch manga", NotificationManager.IMPORTANCE_LOW)
+        )
+        val stopIntent = PendingIntent.getService(
+            this, 0, Intent(this, ScreenTranslateService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .setContentTitle("Manga Dịch đang chạy")
+            .setContentText("Bấm nút 訳 trên màn hình để dịch")
+            .addAction(0, "Dừng", stopIntent)
+            .setOngoing(true)
+            .build()
+        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        ServiceCompat.startForeground(this, NOTIF_ID, notif, type)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun showBubble() {
+        val d = resources.displayMetrics.density
+        val size = (56 * d).toInt()
+        val view = TextView(this).apply {
+            text = "訳"
+            textSize = 22f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xE0E53935.toInt())
+            }
+        }
+        bubbleParams = WindowManager.LayoutParams(
+            size, size,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; x = (8 * d).toInt(); y = (200 * d).toInt() }
+
+        val slop = ViewConfiguration.get(this).scaledTouchSlop
+        var startX = 0; var startY = 0
+        var touchX = 0f; var touchY = 0f
+        var moved = false
+        view.setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = bubbleParams.x; startY = bubbleParams.y
+                    touchX = e.rawX; touchY = e.rawY; moved = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = e.rawX - touchX; val dy = e.rawY - touchY
+                    if (abs(dx) > slop || abs(dy) > slop) moved = true
+                    if (moved) {
+                        bubbleParams.x = startX + dx.toInt()
+                        bubbleParams.y = startY + dy.toInt()
+                        wm.updateViewLayout(v, bubbleParams)
+                    }
+                }
+                MotionEvent.ACTION_UP -> if (!moved) onBubbleClick()
+            }
+            true
+        }
+        wm.addView(view, bubbleParams)
+        bubble = view
+    }
+
+    private fun onBubbleClick() {
+        if (busy) return
+        if (resultView != null) { removeResult(); return }   // bấm lần nữa để tắt bản dịch
+        busy = true
+        scope.launch {
+            try {
+                bubble?.visibility = View.INVISIBLE            // ẩn nút để không lọt vào ảnh chụp
+                delay(250)
+                val bmp = capturer?.capture()
+                bubble?.visibility = View.VISIBLE
+                if (bmp == null) { toast("Không chụp được màn hình"); return@launch }
+
+                bubble?.text = "…"
+                val items = try { translatePage(bmp) } finally { bmp.recycle(); flushDebug() }
+                if (items.isEmpty()) { toast("Không thấy chữ tiếng Nhật"); return@launch }
+                showResult(items)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Lỗi: ${e.message}")
+            } finally {
+                busy = false
+                bubble?.text = "訳"
+                bubble?.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    /** Chế độ đọc ảnh: Gemini làm hết. Lỗi (hoặc không bật chế độ này) thì OCR bằng ML Kit rồi dịch. */
+    private suspend fun translatePage(bmp: Bitmap): List<Pair<TextBubble, String>> {
+        vision?.let { v ->
+            try {
+                return v.translatePage(bmp)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("Gemini (đọc ảnh) lỗi → dùng OCR + dịch offline. (${e.message})")
+            }
+        }
+        val page = PageInfo(bmp.width, bmp.height, BubbleOps.RIGHT_TO_LEFT)
+        val found = withContext(Dispatchers.Default) { ocr!!.recognize(bmp, columnBlocks = hybrid != null) }
+        if (found.isEmpty()) return emptyList()
+        hybrid?.let { h ->
+            try {
+                return h.translate(bmp, found)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ocr?.debug?.line("Gemini (kết hợp) lỗi → dịch offline từ OCR: ${e.message}")
+                toast("Gemini (kết hợp) lỗi → dịch offline từ OCR. (${e.message})")
+            }
+        }
+        return found.zip(translator!!.translateBubbles(found, page))
+    }
+
+    private fun showResult(items: List<Pair<TextBubble, String>>) {
+        removeResult()
+        val view = TranslationOverlayView(this, items) { removeResult() }
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= 28) layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        wm.addView(view, params)
+        resultView = view
+        // Đưa nút 訳 lên trên lớp bản dịch
+        bubble?.let { wm.removeView(it); wm.addView(it, bubbleParams) }
+    }
+
+    private fun removeResult() {
+        resultView?.let { runCatching { wm.removeView(it) } }
+        resultView = null
+    }
+
+    /** Ghi file debug (nếu bật) ở luồng nền, rồi báo đường dẫn + kích thước thật của file. */
+    private suspend fun flushDebug() {
+        val d = ocr?.debug ?: return
+        val msg = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { d.flush() } ?: return
+        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    override fun onDestroy() {
+        scope.cancel()
+        removeResult()
+        bubble?.let { runCatching { wm.removeView(it) } }
+        capturer?.release()
+        projection?.stop()
+        translator?.close()
+        ocr?.close()
+        super.onDestroy()
+    }
+}

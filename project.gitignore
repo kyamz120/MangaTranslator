@@ -1,0 +1,25 @@
+# Gradle / Android
+.gradle/
+build/
+*/build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Android Studio
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Debug dump (ảnh chụp trang truyện + log)
+d/
+*-report.txt
+*-00-screen.png
+*-99-final-boxes.png
+*-01-columns.png
+*-gem-crop*.png
+*-tile*-*.png
