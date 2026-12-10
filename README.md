@@ -54,11 +54,27 @@ Cả hai chế độ Gemini gửi `safetySettings` với ngưỡng thấp nhất
 ## Lọc rác sau OCR
 `toBubbles` bỏ: furigana (dòng kana ngắn nhỏ hơn `FURIGANA_RATIO` = 0.6 lần dòng chính; khung chữ vẫn che cả furigana), chữ nhỏ hơn `MIN_CHAR_SIZE` = 22px (nút, biểu tượng), và chữ giao diện lẫn Latin/số (`571`, `018`, `m.facebook.com`). Điều chỉnh các hằng số này trong `JapaneseOcr.kt` nếu lọc nhầm.
 
+## Chữ nhỏ bị sót ở đầu/cuối cột dọc (chế độ Gemini kết hợp)
+Nguyên nhân thực tế (đo trên báo cáo debug): ML Kit **có đọc được** cột nhỏ như "领域" hay đuôi cột "宝藏吗?" ở một lượt phụ, nhưng bước khử trùng (`BubbleOps.dedupe`) chỉ giữ bản điểm cao nhất rồi vứt các bản trùng, dù bản bị vứt thấy rộng hơn. Hai cách khắc phục, đều không đổi số lượng hay danh tính các khung nên không ảnh hưởng ô khác:
+- `BubbleOps.growVertical` (bật bằng `JapaneseOcr.GROW_BOXES`): sau khi gộp xong, nới cạnh khung chữ **dọc** theo các bản trùng của lượt nguyên ảnh + ENHANCED (bỏ lượt OUTLINE nhiều rác) nếu chung nội dung với khung. Mỗi cạnh chỉ nới khi vượt >= 0.5 (ngang) / 0.8 (dọc) cỡ chữ và không quá 2.2 / 3.0 cỡ chữ (quá mức thường là bóng thoại bên cạnh nên bỏ cả ứng viên). Hằng số `GROW_*` nằm trong `BubbleOps.kt`; báo cáo debug ghi từng khung được nới ("mở rộng khung [..] → [..]").
+- `GeminiHybrid.TAIL_MARGIN`: ảnh cắt của khung chữ dọc chừa thêm 2 cỡ chữ ở đáy, tô xanh nhạt; prompt (quy tắc 7) dặn Gemini chỉ đọc dải xanh nếu là đuôi nối tiếp của cột cuối. Đặt `0f` nếu thấy Gemini đọc lấn sang chữ của ô bên dưới.
+Không làm: hạ `MIN_CHAR_SIZE`/`MIN_CONF_EXTRA` hay nới khung chữ ngang, vì dễ kéo rác/chữ ô khác vào.
+
 ## Cắt cột chữ dọc (`ColumnFinder.kt`)
 App tự tìm từng cột chữ viền trắng (mặt nạ ngưỡng 228 → thành phần liên thông → bỏ khung tranh, giao diện, furigana → gom theo chiều dọc). Thử thực tế cho thấy ML Kit gần như không đọc được ảnh cắt một cột (`COLUMN_OCR = false` mặc định), nhưng việc **định vị** cột rất tốt: ở chế độ "Gemini kết hợp" các cột được gộp thành khối và dùng trực tiếp làm khung, rồi Gemini đọc + dịch. Giới hạn: chữ ngang (tiêu đề) không đi qua đây mà dựa vào ML Kit.
+
+**Chặn nét vẽ bị nhận nhầm thành cột:** cột tìm theo hình học nên vệt vẽ dài và hẹp (áo choàng, dây đai…) cũng lọt vào. `ColumnFinder.find` nhận thêm danh sách dòng OCR (`ocrLines`, do `JapaneseOcr` gom từ các khối ML Kit đã qua bộ lọc) và `requireOcrLine` chỉ giữ cột có ít nhất một dòng OCR nằm trong hoặc sát nó (vùng cột nới `OCR_NEAR = 0.5` cỡ chữ; dòng phải có `OCR_MIN_INSIDE = 0.3` diện tích nằm trong vùng đó). Cột bị loại được ghi vào `report.txt`. Đánh đổi: cột chữ thật mà ML Kit không đọc được dòng nào ở quanh nó cũng bị loại; nếu thấy mất cột, tăng hai hằng số trên hoặc bỏ tham số `ocrLines` ở chỗ gọi trong `JapaneseOcr.recognize`.
 
 ## Gemini kết hợp (`GeminiHybrid.kt`)
 Chọn "Gemini kết hợp" ở màn hình chính (cần Gemini API key). Luồng: OCR + `ColumnFinder` của app xác định vị trí từng khung chữ → app cắt ảnh từng khung (cạnh dài 200-640px) + một ảnh toàn trang thu nhỏ (900px) → **một lần gọi Gemini** đọc nguyên văn và dịch tất cả khung (kèm OCR thô làm gợi ý) → ô dịch vẽ đúng toạ độ do app tính. Gemini để trống khung nào không phải chữ truyện (giao diện, rác OCR) thì khung đó bị bỏ. Lỗi mạng/hết lượt thì tự dịch offline từ OCR. Chỉ ảnh cắt và ảnh toàn trang thu nhỏ được gửi lên Google. Khung nào OCR không tìm thấy thì không được dịch (khác với "Gemini đọc ảnh", nơi Gemini tự tìm).
 
 ## Báo cáo debug (một file zip)
 Mỗi lần dịch, app ghi **một file** `Download/MangaDebug/<thời gian>-debug.zip` rồi hiện thông báo kèm kích thước thật đọc lại từ file (nếu ghi lỗi hoặc thiếu byte, thông báo nói rõ). Bên trong: `report.txt` (thời gian từng lượt, chữ ML Kit đọc ở từng vòng, các cột tìm được, khung gửi Gemini; ở chế độ kết hợp: kích thước ảnh gửi, mã HTTP, độ trễ, token vào/ra, phản hồi thô, từng khung "OCR thô → Gemini đọc → dịch" kèm khung bị bỏ/thiếu), `01-columns` (ảnh chụp vẽ các cột tìm được, nhãn c0, c1…), `99-final-boxes` (khung cuối, nhãn #1, #2… khớp với báo cáo), `gem-crop1…N` (đúng ảnh cắt gửi Gemini), `00-screen` (ảnh chụp gốc) và ảnh tiền xử lý từng ô. Chỉ cần gửi file zip này.
+
+## Truyện tiếng Trung giản thể
+
+Trong màn hình chính chọn **Ngôn ngữ truyện: Tiếng Trung giản thể** (và bỏ chọn "Đọc từ phải sang trái"
+nếu là manhua đọc trái sang phải), rồi bấm **Dừng** và **Bắt đầu** lại để áp dụng.
+App dùng bộ nhận dạng chữ Trung của ML Kit (`text-recognition-chinese`) và prompt Gemini riêng.
+Ở chế độ "Gemini kết hợp", Gemini còn liệt kê thêm chữ mà app bỏ sót (tắt bằng
+`GeminiHybridTranslator.RECOVER_MISSED = false`).

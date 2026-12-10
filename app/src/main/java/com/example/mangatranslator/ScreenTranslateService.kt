@@ -66,7 +66,12 @@ class ScreenTranslateService : Service() {
             val proj = mpm.getMediaProjection(code, data)
             projection = proj
             capturer = ScreenCapturer(this, proj) { scope.launch { stopSelf() } }
-            ocr = JapaneseOcr(if (JapaneseOcr.DEBUG_DUMP) DebugDump(this) else null)
+            val sp = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+            BubbleOps.RIGHT_TO_LEFT = sp.getBoolean(Prefs.RTL, true)
+            ocr = JapaneseOcr(
+                if (JapaneseOcr.DEBUG_DUMP) DebugDump(this) else null,
+                sp.getString(Prefs.SOURCE, "ja")!!
+            )
             translator = createTranslator()
             showBubble()
         }
@@ -76,18 +81,20 @@ class ScreenTranslateService : Service() {
     private fun createTranslator(): TextTranslator {
         val p = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
         val target = p.getString(Prefs.TARGET, "vi")!!
+        val src = p.getString(Prefs.SOURCE, "ja")!!
         vision = null
         hybrid = null
         return when (p.getString(Prefs.ENGINE, "mlkit")) {
-            "cloud" -> GoogleCloudTranslator(p.getString(Prefs.API_KEY, "")!!, target)
+            "cloud" -> GoogleCloudTranslator(p.getString(Prefs.API_KEY, "")!!, target, src)
             // Đọc ảnh bằng Gemini; nếu lỗi sẽ quay về OCR + dịch offline
             "gemini_vision" -> {
                 vision = GeminiVisionTranslator(
                     p.getString(Prefs.GEMINI_KEY, "")!!,
                     p.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL)!!,
-                    target
+                    target,
+                    src
                 )
-                MlKitTranslator(target)
+                MlKitTranslator(target, src)
             }
             // Kết hợp: app tìm vị trí chữ, Gemini đọc + dịch ảnh cắt từng khung; lỗi thì dịch offline từ OCR
             "gemini_hybrid" -> {
@@ -95,19 +102,21 @@ class ScreenTranslateService : Service() {
                     p.getString(Prefs.GEMINI_KEY, "")!!,
                     p.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL)!!,
                     target,
-                    ocr?.debug
+                    ocr?.debug,
+                    src
                 )
-                MlKitTranslator(target)
+                MlKitTranslator(target, src)
             }
             "gemini" -> FallbackTranslator(
                 GeminiTranslator(
                     p.getString(Prefs.GEMINI_KEY, "")!!,
                     p.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL)!!,
-                    target
+                    target,
+                    src
                 ),
-                MlKitTranslator(target)
+                MlKitTranslator(target, src)
             ) { why -> toast("Gemini lỗi → dịch offline. ($why)") }
-            else -> MlKitTranslator(target)
+            else -> MlKitTranslator(target, src)
         }
     }
 
@@ -193,7 +202,7 @@ class ScreenTranslateService : Service() {
 
                 bubble?.text = "…"
                 val items = try { translatePage(bmp) } finally { bmp.recycle(); flushDebug() }
-                if (items.isEmpty()) { toast("Không thấy chữ tiếng Nhật"); return@launch }
+                if (items.isEmpty()) { toast("Không thấy chữ trong trang"); return@launch }
                 showResult(items)
             } catch (e: CancellationException) {
                 throw e
@@ -231,7 +240,23 @@ class ScreenTranslateService : Service() {
                 toast("Gemini (kết hợp) lỗi → dịch offline từ OCR. (${e.message})")
             }
         }
-        return found.zip(translator!!.translateBubbles(found, page))
+        return translateOffline(found, page)
+    }
+
+    /**
+     * Dịch offline (ML Kit) từ kết quả OCR. Khác với Gemini (tự loại vùng không phải chữ truyện),
+     * ở đây phải tự lọc: ColumnFinder tìm cột chữ theo hình học nên có thể trúng nét vẽ (áo choàng, dây
+     * đai, thanh trạng thái...). Những vùng này OCR đọc ra rỗng, nếu cứ vẽ thì thành ô trắng đè lên tranh.
+     * Chỉ xét văn bản, KHÔNG xét độ tin cậy: cột chữ thật nhưng OCR gộp từ khung khác vẫn có conf = 0.
+     */
+    private suspend fun translateOffline(found: List<TextBubble>, page: PageInfo): List<Pair<TextBubble, String>> {
+        val readable = found.filter { b -> b.text.any { it.isLetterOrDigit() } }
+        val dropped = found.size - readable.size
+        if (dropped > 0) ocr?.debug?.line("Dịch offline: bỏ $dropped vùng OCR rỗng (không có chữ), giữ ${readable.size}")
+        if (readable.isEmpty()) return emptyList()
+        val translated = translator!!.translateBubbles(readable, page)
+        // Bản dịch rỗng cũng bỏ (ô trắng không có chữ)
+        return readable.zip(translated).filter { (_, vi) -> vi.isNotBlank() }
     }
 
     private fun showResult(items: List<Pair<TextBubble, String>>) {

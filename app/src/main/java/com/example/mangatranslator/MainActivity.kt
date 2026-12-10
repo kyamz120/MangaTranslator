@@ -20,6 +20,8 @@ class MainActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences(Prefs.NAME, MODE_PRIVATE) }
     private lateinit var langGroup: RadioGroup
+    private lateinit var sourceGroup: RadioGroup
+    private lateinit var rtlCheck: CheckBox
     private lateinit var engineGroup: RadioGroup
     private lateinit var apiKeyInput: EditText
     private lateinit var geminiKeyInput: EditText
@@ -56,6 +58,18 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, pad)
         })
 
+        root.addView(label("Ngôn ngữ truyện:"))
+        sourceGroup = radioGroup(
+            listOf("ja" to "Tiếng Nhật", "zh" to "Tiếng Trung giản thể"),
+            prefs.getString(Prefs.SOURCE, "ja")!!
+        )
+        root.addView(sourceGroup)
+        rtlCheck = CheckBox(this).apply {
+            text = "Đọc từ phải sang trái (manga). Bỏ chọn với manhua/webtoon đọc trái sang phải"
+            isChecked = prefs.getBoolean(Prefs.RTL, true)
+        }
+        root.addView(rtlCheck)
+
         root.addView(label("Dịch sang:"))
         langGroup = radioGroup(
             listOf("vi" to "Tiếng Việt", "en" to "English"),
@@ -68,7 +82,6 @@ class MainActivity : AppCompatActivity() {
             listOf(
                 "gemini_hybrid" to "Gemini kết hợp (app tìm vị trí chữ, Gemini đọc + dịch từng khung; gửi ảnh cắt lên Google)",
                 "gemini_vision" to "Gemini đọc ảnh (gửi cả ảnh chụp lên Google, Gemini tự tìm vị trí chữ)",
-                "gemini" to "Gemini API (chỉ gửi văn bản do OCR đọc)",
                 "mlkit" to "Google Translate offline (miễn phí, ML Kit)",
                 "cloud" to "Google Cloud Translation API (cần API key, dịch tốt hơn)"
             ),
@@ -89,6 +102,7 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString(Prefs.GEMINI_KEY, ""))
         }
         root.addView(geminiKeyInput)
+        root.addView(label("Tên model Gemini (tự chọn, dùng cho cả 2 chế độ Gemini):"))
         geminiModelInput = EditText(this).apply {
             hint = "Model Gemini"
             setText(prefs.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL))
@@ -128,7 +142,7 @@ class MainActivity : AppCompatActivity() {
         savePrefs()
         lifecycleScope.launch {
             toast("Đang tải mô hình (~30 MB)…")
-            val t = MlKitTranslator(selected(langGroup))
+            val t = MlKitTranslator(selected(langGroup), selected(sourceGroup))
             try { t.ensureModel(); toast("Đã tải xong mô hình") }
             catch (e: Exception) { toast("Lỗi tải mô hình: ${e.message}") }
             finally { t.close() }
@@ -138,6 +152,8 @@ class MainActivity : AppCompatActivity() {
     private fun savePrefs() {
         prefs.edit()
             .putString(Prefs.TARGET, selected(langGroup))
+            .putString(Prefs.SOURCE, selected(sourceGroup))
+            .putBoolean(Prefs.RTL, rtlCheck.isChecked)
             .putString(Prefs.ENGINE, selected(engineGroup))
             .putString(Prefs.API_KEY, apiKeyInput.text.toString().trim())
             .putString(Prefs.GEMINI_KEY, geminiKeyInput.text.toString().trim())

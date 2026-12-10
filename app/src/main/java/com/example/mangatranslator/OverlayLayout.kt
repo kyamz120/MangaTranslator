@@ -153,21 +153,28 @@ object OverlayLayout {
             return tmax to bmax
         }
 
-        // Duyệt lưới (rộng × cao), lấy ô NHỎ NHẤT mà chữ đạt cỡ mục tiêu. Không có thì lấy ô lớn nhất.
+        // Duyệt lưới (rộng × cao), lấy ô NHỎ NHẤT mà chữ đạt cỡ chữ đang thử. Không vừa ở cỡ mục tiêu thì
+        // hạ dần cỡ chữ (tối thiểu ~9dp) trước khi đành lấy ô lớn nhất (tránh chữ bị xếp từng ký tự một dòng).
         val availW = rmax - lmax
         val wSteps = 8; val hSteps = 4
         var best: Box? = null
-        var bestArea = Float.MAX_VALUE
         var widest: Box? = null
-        for (kh in 0..hSteps) for (kw in 0..wSteps) {
-            val w = b.width + (availW - b.width) * kw / wSteps
-            val x0 = (b.centerX - w / 2f).coerceIn(lmax, max(lmax, rmax - w))
-            val (tmax, bmax) = vLimits(x0, x0 + w)
-            val h = b.height + ((bmax - tmax) - b.height) * kh / hSteps
-            val y0 = (b.centerY - h / 2f).coerceIn(tmax, max(tmax, bmax - h))
-            val cand = Box(x0, y0, x0 + w, y0 + h)
-            if (kw == wSteps && kh == hSteps) widest = cand
-            if (w * h < bestArea && fits(w, h, target)) { best = cand; bestArea = w * h }
+        val minTry = max(spec.hardMinFont * 1.5f, 9f * spec.density)
+        var tryFont = target
+        while (true) {
+            var bestArea = Float.MAX_VALUE
+            for (kh in 0..hSteps) for (kw in 0..wSteps) {
+                val w = b.width + (availW - b.width) * kw / wSteps
+                val x0 = (b.centerX - w / 2f).coerceIn(lmax, max(lmax, rmax - w))
+                val (tmax, bmax) = vLimits(x0, x0 + w)
+                val h = b.height + ((bmax - tmax) - b.height) * kh / hSteps
+                val y0 = (b.centerY - h / 2f).coerceIn(tmax, max(tmax, bmax - h))
+                val cand = Box(x0, y0, x0 + w, y0 + h)
+                if (kw == wSteps && kh == hSteps) widest = cand
+                if (w * h < bestArea && fits(w, h, tryFont)) { best = cand; bestArea = w * h }
+            }
+            if (best != null || tryFont <= minTry) break
+            tryFont = max(minTry, tryFont * 0.85f)
         }
         val c = best ?: widest!!
         b.left = c.left; b.top = c.top; b.right = c.right; b.bottom = c.bottom

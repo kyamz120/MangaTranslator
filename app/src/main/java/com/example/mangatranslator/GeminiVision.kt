@@ -22,7 +22,8 @@ import java.net.URLEncoder
 class GeminiVisionTranslator(
     private val apiKey: String,
     private val model: String,
-    private val target: String
+    private val target: String,
+    private val source: String = "ja"
 ) {
     suspend fun translatePage(bmp: Bitmap): List<Pair<TextBubble, String>> {
         val jpeg = withContext(Dispatchers.Default) { encode(bmp) }
@@ -56,10 +57,12 @@ class GeminiVisionTranslator(
     private suspend fun callOnce(jpegBase64: String, w: Int, h: Int): List<Pair<TextBubble, String>> =
         withContext(Dispatchers.IO) {
             val langName = if (target == "vi") "tiếng Việt" else "English"
-            val direction = if (BubbleOps.RIGHT_TO_LEFT) "phải sang trái, từ trên xuống (manga Nhật)"
+            val srcName = SourceLang.name(source)
+            val zhNote = if (source == "zh") "Chữ Hán trong truyện là GIẢN THỂ: ghi text đúng chữ giản thể trong ảnh, không đổi sang tiếng Nhật hay phồn thể. " else ""
+            val direction = if (BubbleOps.RIGHT_TO_LEFT) "phải sang trái, từ trên xuống (manga)"
                             else "trái sang phải, từ trên xuống"
             val system = "Bạn là dịch giả manga chuyên nghiệp kiêm công cụ OCR. Bạn nhận ảnh chụp màn hình một trang truyện " +
-                "(có thể kèm giao diện ứng dụng như Facebook). Hãy tìm MỌI vùng chữ tiếng Nhật của truyện: bóng thoại, " +
+                "(có thể kèm giao diện ứng dụng như Facebook). Hãy tìm MỌI vùng chữ $srcName của truyện: bóng thoại, " +
                 "ô dẫn truyện, tiêu đề, số chương, chữ nhỏ. Quy tắc: " +
                 "(1) Mỗi vùng là một câu hoặc đoạn liền mạch. Chữ dọc gồm nhiều cột phải gộp thành MỘT vùng, đọc các cột " +
                 "từ phải sang trái, mỗi cột từ trên xuống. " +
@@ -67,7 +70,7 @@ class GeminiVisionTranslator(
                 "phải bao khít toàn bộ vùng chữ KỂ CẢ furigana để che được chữ gốc. " +
                 "(3) Bỏ qua mọi chữ không thuộc truyện: giao diện ứng dụng, tên trang, số lượt thích, bình luận, thanh trạng thái. " +
                 "(4) box_2d = [ymin, xmin, ymax, xmax], chuẩn hoá về 0..1000 theo kích thước ảnh. " +
-                "(5) text là nguyên văn tiếng Nhật bạn đọc được; translation là bản dịch $langName tự nhiên, ngắn gọn " +
+                "(5) $zhNote" + "text là nguyên văn $srcName bạn đọc được; translation là bản dịch $langName tự nhiên, ngắn gọn " +
                 "(ô chữ nhỏ nên cần ngắn), đúng mạch hội thoại, xưng hô và giọng nhân vật. " +
                 "(6) vertical = true nếu vùng chữ viết dọc. " +
                 "(7) Trả về mảng theo thứ tự đọc của trang (hướng đọc: $direction). " +
@@ -81,7 +84,7 @@ class GeminiVisionTranslator(
                         .put(JSONObject().put("inlineData", JSONObject()
                             .put("mimeType", "image/jpeg")
                             .put("data", jpegBase64)))
-                        .put(JSONObject().put("text", "Tìm và dịch toàn bộ chữ tiếng Nhật của trang truyện này sang $langName.")))))
+                        .put(JSONObject().put("text", "Tìm và dịch toàn bộ chữ $srcName của trang truyện này sang $langName.")))))
                 .put("safetySettings", GeminiSafety.settings())
                 .put("generationConfig", JSONObject()
                     .put("temperature", 0.2)

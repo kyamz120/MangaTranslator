@@ -49,6 +49,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     // OCR tiếng Nhật (hỗ trợ cả chữ dọc và ngang)
     implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    // OCR tiếng Trung giản thể/phồn thể (chữ dọc và ngang)
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     // Dịch offline bằng mô hình Google Translate
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")

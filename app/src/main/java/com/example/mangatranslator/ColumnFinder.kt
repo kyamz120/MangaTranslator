@@ -22,18 +22,35 @@ data class TextColumn(val tile: IntTile, val charSize: Float)
  *        bởi mảnh vụn/furigana, làm cột có furigana bị loại).
  *     B. "Đóng" hình thái (nối các nét đứt theo chiều dọc) → mỗi cột là một khối, kể cả furigana dính liền.
  *        B bắt được cột A bỏ sót (vd "視力を" có furigana) ; A bắt được chữ to / chữ trên nền rối mà B làm dính.
+ *  4. [requireOcrLine]: hình học thuần tuý không phân biệt được chữ với nét vẽ cùng dáng đứng, nên khi có
+ *     danh sách dòng OCR thì chỉ giữ cột có ít nhất một dòng OCR nằm trong hoặc sát nó.
  */
 object ColumnFinder {
 
     /** Đường sáng dài hơn mức này (điểm ở nửa độ phân giải, ≈ 200px thật) bị coi là khung, không phải chữ. */
     private const val LINE_MIN = 100
 
+    /** Dòng OCR cách cột không quá mức này (theo cỡ chữ của cột) vẫn tính là "sát" cột. */
+    private const val OCR_NEAR = 0.5f
+
+    /** Tối thiểu bao nhiêu phần diện tích dòng OCR phải nằm trong vùng cột (đã nới [OCR_NEAR]). */
+    private const val OCR_MIN_INSIDE = 0.3f
+
     private class Comp(val x: Int, val y: Int, val w: Int, val h: Int, val area: Int) {
         val cx get() = x + w / 2f
         val cy get() = y + h / 2f
     }
 
-    fun find(lum: IntArray, width: Int, height: Int, threshold: Int, maxColumns: Int): List<TextColumn> {
+    /**
+     * @param ocrLines các dòng chữ OCR đã đọc được (toạ độ ảnh chụp). Khác null thì cột nào không có dòng OCR
+     *   nào nằm trong hoặc sát nó bị loại (xem [requireOcrLine]); null thì giữ nguyên hành vi cũ (chỉ theo hình học).
+     *   Bộ lọc chạy trước khi cắt còn [maxColumns] cột, nên nét vẽ không chiếm mất chỗ của cột thật.
+     * @param log nhận một dòng cho mỗi cột bị loại (để ghi vào báo cáo debug).
+     */
+    fun find(
+        lum: IntArray, width: Int, height: Int, threshold: Int, maxColumns: Int,
+        ocrLines: List<Box>? = null, log: ((String) -> Unit)? = null
+    ): List<TextColumn> {
         val hw = width / 2
         val hh = height / 2
         if (hw == 0 || hh == 0) return emptyList()
@@ -68,8 +85,10 @@ object ColumnFinder {
         val all = ArrayList<TextColumn>(byBlobs)
         for (c in byComps) if (all.none { overlapOfSmaller(it.tile, c.tile) >= 0.5f }) all += c
 
+        val supported = if (ocrLines == null) all else requireOcrLine(all, ocrLines, log)
+
         // Thứ tự: trên xuống, phải sang trái; giới hạn số cột để không quá lâu
-        return all.sortedWith(compareBy<TextColumn>({ it.tile.top / 300 }, { -it.tile.left })).take(maxColumns)
+        return supported.sortedWith(compareBy<TextColumn>({ it.tile.top / 300 }, { -it.tile.left })).take(maxColumns)
     }
 
     // ---------------------------------------------------------------- A: thành phần liên thông
@@ -137,6 +156,33 @@ object ColumnFinder {
         }
         return out
     }
+
+    // ---------------------------------------------------------------- lọc nét vẽ theo OCR
+
+    /**
+     * Chỉ giữ cột có ít nhất một dòng OCR nằm trong hoặc sát nó.
+     *
+     * Cột tìm theo hình học (viền sáng, dáng đứng) nên nét vẽ dài và hẹp (áo choàng, dây đai, vết sáng...)
+     * cũng lọt vào. Chữ thật thì ML Kit gần như luôn đọc được ít nhất một dòng quanh đó (cùng bóng thoại),
+     * còn nét vẽ thì không có dòng OCR nào.
+     *
+     * "Nằm trong hoặc sát": vùng cột được nới [OCR_NEAR] cỡ chữ mỗi phía, và dòng OCR phải có ít nhất
+     * [OCR_MIN_INSIDE] diện tích của chính nó nằm trong vùng đó. Tính theo diện tích CỦA DÒNG nên dòng chữ
+     * ngang dài vắt ngang một vệt vẽ dọc hẹp không làm vệt đó được giữ lại.
+     *
+     * Hệ quả: một cột chữ thật mà xung quanh không có dòng OCR nào (ML Kit mù hoàn toàn ở đó) cũng bị loại.
+     */
+    fun requireOcrLine(columns: List<TextColumn>, ocrLines: List<Box>, log: ((String) -> Unit)? = null): List<TextColumn> =
+        columns.filter { c ->
+            val near = OCR_NEAR * c.charSize
+            val zone = Box(c.tile.left - near, c.tile.top - near, c.tile.right + near, c.tile.bottom + near)
+            val supported = ocrLines.any { ln -> ln.area > 0f && ln.intersectArea(zone) / ln.area >= OCR_MIN_INSIDE }
+            if (!supported) {
+                log?.invoke("  loại cột box=[${c.tile.left},${c.tile.top},${c.tile.right},${c.tile.bottom}] cỡ chữ=${c.charSize.toInt()}: " +
+                    "không có dòng OCR nào trong/sát (nghi nét vẽ)")
+            }
+            supported
+        }
 
     // ---------------------------------------------------------------- dùng chung
 

@@ -8,6 +8,7 @@ import android.graphics.Rect
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import kotlinx.coroutines.tasks.await
 import kotlin.math.min
@@ -23,9 +24,14 @@ import kotlin.math.min
  *    Ảnh tiền xử lý chỉ để OCR; bản dịch vẫn vẽ lên ảnh màn hình gốc (toạ độ được quy về ảnh gốc).
  * Kết quả các lượt được khử trùng rồi gộp lại (xem [BubbleOps]).
  */
-class JapaneseOcr(val debug: DebugDump? = null) {
+class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja") {
+    /** Chọn bộ nhận dạng theo ngôn ngữ truyện: bộ tiếng Nhật đọc sai nhiều chữ Hán giản thể. */
     private val recognizer =
-        TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+        if (source == "zh") TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        else TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+
+    /** Cỡ chữ tối thiểu: chữ Trung trong bóng thoại thường nhỏ hơn nên hạ ngưỡng. */
+    private val minCharSize get() = if (source == "zh") MIN_CHAR_SIZE_ZH else MIN_CHAR_SIZE
 
     private enum class Variant { ORIGINAL, ENHANCED, OUTLINE, INVERTED }
 
@@ -36,22 +42,31 @@ class JapaneseOcr(val debug: DebugDump? = null) {
      */
     suspend fun recognize(bitmap: Bitmap, columnBlocks: Boolean = false): List<TextBubble> {
         debug?.begin()
+        debug?.line("Ngôn ngữ truyện: ${if (source == "zh") "Trung giản thể (ML Kit Chinese)" else "Nhật (ML Kit Japanese)"}")
         debug?.line("Ảnh chụp ${bitmap.width}x${bitmap.height}; chế độ ${if (columnBlocks) "KẾT HỢP (khung theo cột)" else "ML Kit"}")
         debug?.saveBitmap("00-screen", bitmap)
         val all = mutableListOf<TextBubble>()
-        all += timed("full-original") { scan(bitmap, null, Variant.ORIGINAL, "full-original") }
+        // Kết quả các lượt "sạch" (nguyên ảnh + ENHANCED): dùng làm ứng viên mở rộng khung (xem BubbleOps.growVertical).
+        // Lượt OUTLINE/INVERTED nhiều rác nên không dùng để nới khung.
+        val clean = mutableListOf<TextBubble>()
+        // Từng dòng chữ OCR (toạ độ ảnh chụp) của mọi khối đã qua bộ lọc: ColumnFinder đòi mỗi cột phải có dòng
+        // nào đó nằm trong/sát nó, để loại các vùng nét vẽ hình học giống cột chữ.
+        val ocrLines = mutableListOf<Box>()
+        timed("full-original") { scan(bitmap, null, Variant.ORIGINAL, "full-original", lineSink = ocrLines) }.let { all += it; clean += it }
         for ((i, tile) in BubbleOps.tiles(bitmap.width, bitmap.height).withIndex()) {
-            all += timed("tile$i-enhanced") { scan(bitmap, tile, Variant.ENHANCED, "tile$i-enhanced") }
-            if (OUTLINE_PASS) all += timed("tile$i-outline") { scan(bitmap, tile, Variant.OUTLINE, "tile$i-outline") }
-            if (INVERTED_PASS) all += timed("tile$i-inverted") { scan(bitmap, tile, Variant.INVERTED, "tile$i-inverted") }
+            timed("tile$i-enhanced") { scan(bitmap, tile, Variant.ENHANCED, "tile$i-enhanced", lineSink = ocrLines) }.let { all += it; clean += it }
+            if (OUTLINE_PASS) all += timed("tile$i-outline") { scan(bitmap, tile, Variant.OUTLINE, "tile$i-outline", lineSink = ocrLines) }
+            if (INVERTED_PASS) all += timed("tile$i-inverted") { scan(bitmap, tile, Variant.INVERTED, "tile$i-inverted", lineSink = ocrLines) }
         }
 
         var columns = emptyList<TextColumn>()
         if (COLUMN_OCR || columnBlocks) {
+            debug?.line("=== ${ocrLines.size} dòng OCR dùng để kiểm tra cột ===")
             columns = ColumnFinder.find(
-                ImagePrep.luminance(pixelsOf(bitmap)), bitmap.width, bitmap.height, OUTLINE_THRESHOLD, MAX_COLUMNS
+                ImagePrep.luminance(pixelsOf(bitmap)), bitmap.width, bitmap.height, OUTLINE_THRESHOLD, MAX_COLUMNS,
+                ocrLines = ocrLines, log = { s -> debug?.line(s) }
             )
-            debug?.line("=== Tìm thấy ${columns.size} cột chữ dọc ===")
+            debug?.line("=== Tìm thấy ${columns.size} cột chữ dọc (mỗi cột có dòng OCR trong/sát) ===")
             columns.forEachIndexed { i, c ->
                 debug?.line("  cột$i box=[${c.tile.left},${c.tile.top},${c.tile.right},${c.tile.bottom}] cỡ chữ=${c.charSize.toInt()}")
             }
@@ -66,9 +81,14 @@ class JapaneseOcr(val debug: DebugDump? = null) {
             }
         }
 
-        val mlkit = BubbleOps.finish(all)
+        // Mở rộng khung chữ dọc (lấy lại cột nhỏ / ký tự cuối cột bị bản thắng bỏ sót) chỉ ở chế độ kết hợp,
+        // nơi chữ OCR chỉ là gợi ý và Gemini đọc lại từ ảnh cắt; các chế độ khác giữ nguyên hành vi cũ.
+        val growOn = GROW_BOXES && columnBlocks
+        val growLines = mutableListOf<String>()
+        val mlkit = BubbleOps.finish(all, growFrom = if (growOn) clean else null, log = { s -> growLines.add(s) })
         debug?.line("=== OCR ML Kit: ${mlkit.size} khung từ ${all.size} khối sau các lượt ===")
         mlkit.forEach { debug?.line("  ${fmt(it)}") }
+        growLines.forEach { debug?.line(it) }
 
         val result = if (columnBlocks) assembleBlocks(mlkit, columns, bitmap.height) else mlkit
         if (columnBlocks) {
@@ -95,7 +115,38 @@ class JapaneseOcr(val debug: DebugDump? = null) {
             others.none { m -> b.rect.area > 0f && m.rect.intersectArea(b.rect) / b.rect.area >= 0.3f }
         }
         // Chữ bị cắt ở mép dưới màn hình thì bỏ, lần cuộn sau sẽ dịch đủ
-        return BubbleOps.readingOrder((keptBlocks + others).filter { it.rect.bottom < screenH - 2 })
+        return BubbleOps.readingOrder(mergeAdjacent((keptBlocks + others).filter { it.rect.bottom < screenH - 2 }))
+    }
+
+    /**
+     * Gộp các khung chữ DỌC sát nhau (khe <= [ADJ_GAP] cỡ chữ), cùng dải dọc (chồng nhau >= [ADJ_VOVERLAP]
+     * chiều cao khung ngắn hơn) và đều hẹp cỡ một vài cột: đó là các cột của cùng một bóng thoại bị tách thành
+     * nhiều khung (ML Kit chỉ đọc 1-2 cột mỗi lần). Khối rộng (cả bóng thoại nhiều cột) không bị gộp thêm.
+     */
+    private fun mergeAdjacent(items: List<TextBubble>): List<TextBubble> {
+        val parent = IntArray(items.size) { it }
+        fun root(i: Int): Int { var r = i; while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }; return r }
+        for (i in items.indices) for (j in i + 1 until items.size) {
+            val a = items[i]; val b = items[j]
+            if (!a.vertical || !b.vertical) continue
+            val cs = maxOf(a.charSize, b.charSize)
+            if (a.rect.width > ADJ_MAX_WIDTH * cs || b.rect.width > ADJ_MAX_WIDTH * cs) continue
+            val hGap = maxOf(a.rect.left, b.rect.left) - minOf(a.rect.right, b.rect.right)
+            val vOverlap = minOf(a.rect.bottom, b.rect.bottom) - maxOf(a.rect.top, b.rect.top)
+            val shorter = minOf(a.rect.height, b.rect.height)
+            if (hGap <= ADJ_GAP * cs && vOverlap >= ADJ_VOVERLAP * shorter) parent[root(i)] = root(j)
+        }
+        return items.indices.groupBy { root(it) }.values.map { g ->
+            if (g.size == 1) items[g[0]] else {
+                val members = g.map { items[it] }
+                val rect = Box(members[0].rect)
+                for (m in members) rect.union(m.rect)
+                val ordered = if (BubbleOps.RIGHT_TO_LEFT) members.sortedByDescending { it.rect.centerX }
+                              else members.sortedBy { it.rect.centerX }
+                TextBubble(rect, ordered.joinToString("") { it.text }, true,
+                    members.map { it.charSize }.average().toFloat(), members.maxOf { it.confidence })
+            }
+        }
     }
 
     /**
@@ -148,7 +199,8 @@ class JapaneseOcr(val debug: DebugDump? = null) {
 
     private suspend fun scan(
         src: Bitmap, tile: IntTile?, variant: Variant, label: String,
-        scaleOverride: Float? = null, roundsOverride: Int? = null
+        scaleOverride: Float? = null, roundsOverride: Int? = null,
+        lineSink: MutableList<Box>? = null
     ): List<TextBubble> {
         val region = tile ?: IntTile(0, 0, src.width, src.height)
         val scale = scaleOverride ?: if (variant == Variant.ORIGINAL) 1f else scaleFor(region)
@@ -167,7 +219,7 @@ class JapaneseOcr(val debug: DebugDump? = null) {
                 if (debug != null) for (blk in result.textBlocks) for (ln in blk.lines) {
                     debug.line("  dòng box=${ln.boundingBox?.toShortString()} conf=${"%.2f".format(ln.confidence)} \"${ln.text}\"")
                 }
-                val found = toBubbles(result, region, scale, strict)
+                val found = toBubbles(result, region, scale, strict, lineSink)
                 debug?.line("  → giữ ${found.size} khung")
                 acc += found
                 if (rounds == 1) break
@@ -232,8 +284,11 @@ class JapaneseOcr(val debug: DebugDump? = null) {
         return out
     }
 
-    /** Đổi kết quả ML Kit sang [TextBubble], quy toạ độ về ảnh chụp gốc. */
-    private fun toBubbles(result: Text, region: IntTile, scale: Float, strict: Boolean): List<TextBubble> {
+    /**
+     * Đổi kết quả ML Kit sang [TextBubble], quy toạ độ về ảnh chụp gốc.
+     * [lineSink] (nếu có) nhận khung từng dòng chữ Nhật/Trung của các khối được giữ lại, cũng ở toạ độ ảnh gốc.
+     */
+    private fun toBubbles(result: Text, region: IntTile, scale: Float, strict: Boolean, lineSink: MutableList<Box>? = null): List<TextBubble> {
         val bubbles = mutableListOf<TextBubble>()
         for (block in result.textBlocks) {
             val box = block.boundingBox ?: continue
@@ -268,12 +323,20 @@ class JapaneseOcr(val debug: DebugDump? = null) {
             val sizes = kept.map { lineSize(it, vertical) }.sorted()
             val charSize = sizes[sizes.size / 2] / scale
             // Chữ quá nhỏ (nút, biểu tượng, furigana lẻ loi) không phải lời thoại
-            if (charSize < MIN_CHAR_SIZE) continue
+            if (charSize < minCharSize) continue
             val rect = Box(
                 box.left / scale + region.left, box.top / scale + region.top,
                 box.right / scale + region.left, box.bottom / scale + region.top
             )
             bubbles += TextBubble(rect, text, vertical, charSize, confidence)
+            if (lineSink != null) for (l in kept) {
+                val lb = l.boundingBox ?: continue
+                if (!JP_REGEX.containsMatchIn(l.text)) continue
+                lineSink += Box(
+                    lb.left / scale + region.left, lb.top / scale + region.top,
+                    lb.right / scale + region.left, lb.bottom / scale + region.top
+                )
+            }
         }
         return bubbles
     }
@@ -286,7 +349,7 @@ class JapaneseOcr(val debug: DebugDump? = null) {
      * Nếu bỏ hết thì giữ nguyên (khối chỉ có chữ nhỏ thì để bộ lọc cỡ chữ quyết định).
      */
     private fun dropFurigana(lines: List<Text.Line>, vertical: Boolean): List<Text.Line> {
-        if (lines.size < 2) return lines
+        if (lines.size < 2 || source == "zh") return lines
         val maxSize = lines.maxOf { lineSize(it, vertical) }
         val kept = lines.filter {
             val small = lineSize(it, vertical) < maxSize * FURIGANA_RATIO
@@ -315,7 +378,7 @@ class JapaneseOcr(val debug: DebugDump? = null) {
                 '︒' -> '。'; '︑' -> '、'
                 '﹁' -> '「'; '﹂' -> '」'; '﹃' -> '『'; '﹄' -> '』'
                 '︵' -> '（'; '︶' -> '）'; '︙' -> '…'; '︰' -> '：'
-                '丨', '|', '｜', 'Ⅰ', 'l' -> if (vertical) 'ー' else c
+                '丨', '|', '｜', 'Ⅰ', 'l' -> if (vertical && source != "zh") 'ー' else c
                 else -> c
             }
             if (mapped != null) sb.append(mapped)
@@ -331,12 +394,21 @@ class JapaneseOcr(val debug: DebugDump? = null) {
          * ảnh cắt một cột (0/11 cột). Cột vẫn được dùng làm khung ở chế độ Gemini kết hợp (không cần ML Kit).
          */
         const val COLUMN_OCR = false
+        /**
+         * Chế độ kết hợp: nới khung chữ dọc theo các bản OCR trùng đọc được thêm cột nhỏ / ký tự cuối cột
+         * (xem [BubbleOps.growVertical]). Đặt false nếu thấy khung bị nới thừa.
+         */
+        const val GROW_BOXES = true
         /** Chữ ML Kit chồng lên khối cột quá tỉ lệ này (so với khung chữ ML Kit) thì chỉ làm gợi ý. */
         const val HINT_OVERLAP = 0.5f
         /** Hai cột cách nhau không quá mức này (theo cỡ chữ) và cùng dải dọc thì thuộc cùng một đoạn thoại. */
         const val COLUMN_JOIN_GAP = 1.3f
         /** Tối đa bao nhiêu cột được đọc riêng mỗi lần dịch. */
         const val MAX_COLUMNS = 32
+        /** Gộp khung dọc kề nhau: khe tối đa (theo cỡ chữ), độ chồng dọc tối thiểu, bề ngang tối đa mỗi khung (theo cỡ chữ). */
+        const val ADJ_GAP = 0.35f
+        const val ADJ_VOVERLAP = 0.6f
+        const val ADJ_MAX_WIDTH = 3.2f
         /** Phóng cột sao cho một ký tự cao khoảng chừng này (px) trước khi đưa vào ML Kit. */
         const val COLUMN_GLYPH_PX = 80f
         /** Số vòng đọc-rồi-xoá của lượt OUTLINE (1 = đọc một lần). Tăng nếu vẫn sót cột, nhưng chậm thêm. */
@@ -363,6 +435,7 @@ class JapaneseOcr(val debug: DebugDump? = null) {
 
         /** Cỡ chữ tối thiểu (px màn hình thật) của một lời thoại; nhỏ hơn là nút/biểu tượng/furigana. */
         const val MIN_CHAR_SIZE = 22f
+        const val MIN_CHAR_SIZE_ZH = 15f
         /** Dòng kana ngắn nhỏ hơn mức này (so với dòng lớn nhất cùng khối) được coi là furigana. */
         const val FURIGANA_RATIO = 0.6f
 

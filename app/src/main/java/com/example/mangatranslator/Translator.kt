@@ -24,6 +24,16 @@ object Prefs {
     const val GEMINI_KEY = "gemini_key"
     const val GEMINI_MODEL = "gemini_model"
     const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+    const val SOURCE = "source_lang"  // "ja" | "zh"
+    const val RTL = "rtl"              // true = đọc từ phải sang trái
+}
+
+/** Ngôn ngữ gốc của truyện: "ja" (tiếng Nhật) hoặc "zh" (tiếng Trung giản thể). */
+object SourceLang {
+    fun name(src: String) = if (src == "zh") "tiếng Trung giản thể" else "tiếng Nhật"
+    fun mlKit(src: String): String =
+        if (src == "zh") TranslateLanguage.CHINESE else TranslateLanguage.JAPANESE
+    fun cloud(src: String) = if (src == "zh") "zh-CN" else "ja"
 }
 
 /** Thông tin trang truyện đi kèm các bóng thoại (để bộ dịch hiểu bố cục). */
@@ -43,10 +53,10 @@ interface TextTranslator {
 }
 
 /** Google Translate offline qua ML Kit: miễn phí, cần tải mô hình một lần. */
-class MlKitTranslator(target: String) : TextTranslator {
+class MlKitTranslator(target: String, source: String = "ja") : TextTranslator {
     private val client = Translation.getClient(
         TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.JAPANESE)
+            .setSourceLanguage(SourceLang.mlKit(source))
             .setTargetLanguage(target)
             .build()
     )
@@ -64,7 +74,11 @@ class MlKitTranslator(target: String) : TextTranslator {
 }
 
 /** Google Cloud Translation API v2 (chính là Google Dịch, chất lượng cao nhất). */
-class GoogleCloudTranslator(private val apiKey: String, private val target: String) : TextTranslator {
+class GoogleCloudTranslator(
+    private val apiKey: String,
+    private val target: String,
+    private val source: String = "ja"
+) : TextTranslator {
     override suspend fun translate(texts: List<String>): List<String> = withContext(Dispatchers.IO) {
         if (texts.isEmpty()) return@withContext emptyList()
         val url = URL("https://translation.googleapis.com/language/translate/v2?key=" +
@@ -78,7 +92,7 @@ class GoogleCloudTranslator(private val apiKey: String, private val target: Stri
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
             val body = JSONObject()
                 .put("q", JSONArray(texts))
-                .put("source", "ja")
+                .put("source", SourceLang.cloud(source))
                 .put("target", target)
                 .put("format", "text")
             conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
@@ -107,7 +121,8 @@ internal class RetryableException(msg: String) : IOException(msg)
 class GeminiTranslator(
     private val apiKey: String,
     private val model: String,
-    private val target: String
+    private val target: String,
+    private val source: String = "ja"
 ) : TextTranslator {
 
     private val japanese = Regex("[\\u3040-\\u30FF\\u4E00-\\u9FFF]")
@@ -152,17 +167,18 @@ class GeminiTranslator(
 
     private suspend fun callOnce(bubbles: List<TextBubble>, page: PageInfo): List<String> = withContext(Dispatchers.IO) {
         val langName = if (target == "vi") "tiếng Việt" else "English"
-        val direction = if (page.rightToLeft) "phải sang trái, từ trên xuống (manga Nhật)"
+        val srcName = SourceLang.name(source)
+        val direction = if (page.rightToLeft) "phải sang trái, từ trên xuống (manga)"
                         else "trái sang phải, từ trên xuống"
         val system = "Bạn là dịch giả manga chuyên nghiệp. Bạn nhận một trang truyện đã được OCR, gồm nhiều bóng thoại, " +
-            "mỗi bóng thoại là một đối tượng JSON có: id, text (tiếng Nhật), orientation (vertical = chữ dọc, " +
+            "mỗi bóng thoại là một đối tượng JSON có: id, text ($srcName), orientation (vertical = chữ dọc, " +
             "horizontal = chữ ngang) và vị trí x_percent, y_percent, w_percent, h_percent (phần trăm so với cả trang, " +
             "gốc ở góc trên trái). Hướng đọc của trang: $direction. " +
             "Thứ tự trong mảng chỉ là gợi ý, hãy tự xác định thứ tự đọc thật dựa trên vị trí và hướng đọc để hiểu mạch hội thoại, " +
             "ai nói với ai, xưng hô và giọng nhân vật. Văn bản do OCR đọc nên có thể sai vài chữ hoặc dính nhầm chữ " +
             "(chữ hiệu ứng, số trang), hãy đoán theo ngữ cảnh. " +
             "Nhiệm vụ: DỊCH từng bóng thoại sang $langName tự nhiên, ngắn gọn (bóng thoại nhỏ nên cần ngắn). " +
-            "Tuyệt đối không giữ nguyên tiếng Nhật. Mỗi bóng thoại dịch độc lập, KHÔNG gộp hay tách bóng thoại. " +
+            "Tuyệt đối không giữ nguyên $srcName. Mỗi bóng thoại dịch độc lập, KHÔNG gộp hay tách bóng thoại. " +
             "Chỉ trả về mảng JSON gồm đúng ${bubbles.size} đối tượng {\"id\": số, \"translation\": chuỗi}, " +
             "mỗi id đầu vào xuất hiện đúng một lần, không giải thích."
         val payload = JSONObject()
