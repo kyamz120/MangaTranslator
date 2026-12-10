@@ -1,7 +1,9 @@
 name: Release APK
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths-ignore: ['**.md']
+  workflow_dispatch:
 permissions:
   contents: write
 jobs:
@@ -17,10 +19,13 @@ jobs:
       - run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > app/release.jks
       - run: chmod +x gradlew && ./gradlew assembleRelease
         env:
+          VERSION_CODE: ${{ github.run_number }}
           KEYSTORE_FILE: release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: v1.3.${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           files: app/build/outputs/apk/release/*.apk
