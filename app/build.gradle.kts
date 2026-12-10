@@ -6,6 +6,7 @@ plugins {
 android {
     namespace = "com.example.mangatranslator"
     compileSdk = 34
+
     defaultConfig {
         applicationId = "com.example.mangatranslator"
         minSdk = 26
@@ -13,25 +14,6 @@ android {
         versionCode = 2
         versionName = "1.2"
     }
-    buildTypes { release { isMinifyEnabled = false } }
-    compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions { jvmTarget = "17" }
-}
-
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
-    // OCR tiếng Nhật (hỗ trợ cả chữ dọc và ngang)
-    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
-    // Dịch offline bằng mô hình Google Translate
-    implementation("com.google.mlkit:translate:17.0.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
-}
 
     signingConfigs {
         create("release") {
@@ -46,9 +28,29 @@ dependencies {
 
     buildTypes {
         release {
+            isMinifyEnabled = false
             if (System.getenv("KEYSTORE_FILE") != null) {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
     }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions { jvmTarget = "17" }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+    // OCR tiếng Nhật (hỗ trợ cả chữ dọc và ngang)
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    // Dịch offline bằng mô hình Google Translate
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.8.1")
 }
