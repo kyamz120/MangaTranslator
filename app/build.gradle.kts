@@ -11,8 +11,9 @@ android {
         applicationId = "com.example.mangatranslator"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.2"
+        val build = System.getenv("VERSION_CODE")?.toInt() ?: 0
+        versionCode = 100 + build
+        versionName = "1.3.$build"
     }
 
     signingConfigs {
