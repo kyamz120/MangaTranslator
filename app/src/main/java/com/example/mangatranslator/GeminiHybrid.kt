@@ -249,7 +249,7 @@ class GeminiHybridTranslator(
             .put("required", JSONArray().put("regions").put("missed"))
 
         val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system + GeminiSafety.FAITHFUL_RULE))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
             .put("safetySettings", GeminiSafety.settings())
             .put("generationConfig", JSONObject()

@@ -190,7 +190,7 @@ class GeminiTranslator(
         val userText = "Dịch ${bubbles.size} bóng thoại sau sang $langName:\n" + payload.toString()
 
         val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system + GeminiSafety.FAITHFUL_RULE))))
             .put("contents", JSONArray().put(JSONObject()
                 .put("role", "user")
                 .put("parts", JSONArray().put(JSONObject().put("text", userText)))))

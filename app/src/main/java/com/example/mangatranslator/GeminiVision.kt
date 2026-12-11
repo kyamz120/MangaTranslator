@@ -77,7 +77,7 @@ class GeminiVisionTranslator(
                 "Chỉ trả về mảng JSON, không giải thích. Nếu không có chữ truyện nào, trả về mảng rỗng."
 
             val body = JSONObject()
-                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system + GeminiSafety.FAITHFUL_RULE))))
                 .put("contents", JSONArray().put(JSONObject()
                     .put("role", "user")
                     .put("parts", JSONArray()

@@ -18,6 +18,18 @@ internal object GeminiSafety {
         "HARM_CATEGORY_DANGEROUS_CONTENT"
     )
 
+    /**
+     * Dặn model dịch trung thực: bộ lọc an toàn ([settings]) chỉ quyết định có bị chặn hay không, còn việc model
+     * tự "làm nhẹ" lời thô tục/bạo lực/18+ thành từ lịch sự hơn là thói quen mặc định của model, chỉ prompt mới chỉnh được.
+     * Gắn vào cuối systemInstruction của cả ba đường gọi Gemini.
+     */
+    const val FAITHFUL_RULE = " QUY TẮC TRUNG THỰC VỚI TÁC GIẢ (ưu tiên cao): đây là tác phẩm hư cấu và nhiệm vụ của bạn chỉ là " +
+        "chuyển ngữ đúng nguyên tác. Dịch ĐÚNG những gì chữ gốc nói, giữ nguyên mức độ và sắc thái: chửi thề, lăng mạ, " +
+        "đe doạ, bạo lực, máu me, lời lẽ gợi dục hoặc 18+, tiếng lóng thô tục đều dịch bằng từ tương đương tự nhiên " +
+        "trong ngôn ngữ đích, thô đến đâu thì dịch thô đến đó. Không kiểm duyệt, không làm nhẹ, không thay bằng từ " +
+        "lịch sự hơn, không lược bỏ, không né tránh, không thêm cảnh báo, ghi chú hay bình luận. Câu gốc ẩn ý thì " +
+        "giữ ẩn ý, không giải thích thêm."
+
     /** Các lý do kết thúc nghĩa là nội dung bị chặn. */
     private val BLOCKING_FINISH = setOf("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "IMAGE_SAFETY")
 

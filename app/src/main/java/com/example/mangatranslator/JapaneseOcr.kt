@@ -35,6 +35,25 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
 
     private enum class Variant { ORIGINAL, ENHANCED, OUTLINE, INVERTED }
 
+    /** Khung ML Kit (đã khử trùng + gộp) và các dòng OCR sạch của lần [recognize] gần nhất, dùng cho [offlineBubbles]. */
+    private var lastMlkit: List<TextBubble> = emptyList()
+    private var lastLines: List<TextBubble> = emptyList()
+
+    /**
+     * Khung dùng để dịch offline: các khung ML Kit của lần quét gần nhất, trong đó khung nào bị gộp quá lớn
+     * (nhiều cụm chữ khác nhau dính làm một, chữ trộn giữa các cột) được tách lại theo từng cụm cột
+     * (xem [BubbleOps.splitMerged]). Chữ offline chỉ đến từ ML Kit nên không dùng khối cột của chế độ Gemini
+     * kết hợp (khung to hơn chữ thật, kèm chữ gợi ý của nhiều khung ML Kit cộng lại).
+     */
+    fun offlineBubbles(): List<TextBubble> {
+        val lines = BubbleOps.dedupe(lastLines)
+        debug?.line("=== Dịch offline: ${lastMlkit.size} khung ML Kit, ${lines.size} dòng OCR sạch dùng để tách khung gộp ===")
+        val split = BubbleOps.splitMerged(lastMlkit, lines) { s -> debug?.line(s) }
+        val out = BubbleOps.readingOrder(split)
+        debug?.line("  → ${out.size} khung để dịch offline (${out.size - lastMlkit.size} khung thêm do tách)")
+        return out
+    }
+
     /**
      * @param columnBlocks true (chế độ Gemini kết hợp): các cột chữ dọc tự tìm được ([ColumnFinder]) được
      *   dùng trực tiếp làm khung, dù ML Kit có đọc được chữ hay không; chữ ML Kit đọc được chỉ làm gợi ý.
@@ -52,9 +71,11 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
         // Từng dòng chữ OCR (toạ độ ảnh chụp) của mọi khối đã qua bộ lọc: ColumnFinder đòi mỗi cột phải có dòng
         // nào đó nằm trong/sát nó, để loại các vùng nét vẽ hình học giống cột chữ.
         val ocrLines = mutableListOf<Box>()
-        timed("full-original") { scan(bitmap, null, Variant.ORIGINAL, "full-original", lineSink = ocrLines) }.let { all += it; clean += it }
+        // Từng dòng OCR (một cột dọc / một dòng ngang) của các lượt sạch, kèm chữ: dùng để tách khung bị gộp quá lớn.
+        val cleanLines = mutableListOf<TextBubble>()
+        timed("full-original") { scan(bitmap, null, Variant.ORIGINAL, "full-original", lineSink = ocrLines, lineBubbles = cleanLines) }.let { all += it; clean += it }
         for ((i, tile) in BubbleOps.tiles(bitmap.width, bitmap.height).withIndex()) {
-            timed("tile$i-enhanced") { scan(bitmap, tile, Variant.ENHANCED, "tile$i-enhanced", lineSink = ocrLines) }.let { all += it; clean += it }
+            timed("tile$i-enhanced") { scan(bitmap, tile, Variant.ENHANCED, "tile$i-enhanced", lineSink = ocrLines, lineBubbles = cleanLines) }.let { all += it; clean += it }
             if (OUTLINE_PASS) all += timed("tile$i-outline") { scan(bitmap, tile, Variant.OUTLINE, "tile$i-outline", lineSink = ocrLines) }
             if (INVERTED_PASS) all += timed("tile$i-inverted") { scan(bitmap, tile, Variant.INVERTED, "tile$i-inverted", lineSink = ocrLines) }
         }
@@ -86,6 +107,8 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
         val growOn = GROW_BOXES && columnBlocks
         val growLines = mutableListOf<String>()
         val mlkit = BubbleOps.finish(all, growFrom = if (growOn) clean else null, log = { s -> growLines.add(s) })
+        lastMlkit = mlkit
+        lastLines = cleanLines
         debug?.line("=== OCR ML Kit: ${mlkit.size} khung từ ${all.size} khối sau các lượt ===")
         mlkit.forEach { debug?.line("  ${fmt(it)}") }
         growLines.forEach { debug?.line(it) }
@@ -200,7 +223,7 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
     private suspend fun scan(
         src: Bitmap, tile: IntTile?, variant: Variant, label: String,
         scaleOverride: Float? = null, roundsOverride: Int? = null,
-        lineSink: MutableList<Box>? = null
+        lineSink: MutableList<Box>? = null, lineBubbles: MutableList<TextBubble>? = null
     ): List<TextBubble> {
         val region = tile ?: IntTile(0, 0, src.width, src.height)
         val scale = scaleOverride ?: if (variant == Variant.ORIGINAL) 1f else scaleFor(region)
@@ -219,7 +242,7 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
                 if (debug != null) for (blk in result.textBlocks) for (ln in blk.lines) {
                     debug.line("  dòng box=${ln.boundingBox?.toShortString()} conf=${"%.2f".format(ln.confidence)} \"${ln.text}\"")
                 }
-                val found = toBubbles(result, region, scale, strict, lineSink)
+                val found = toBubbles(result, region, scale, strict, lineSink, lineBubbles)
                 debug?.line("  → giữ ${found.size} khung")
                 acc += found
                 if (rounds == 1) break
@@ -288,7 +311,10 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
      * Đổi kết quả ML Kit sang [TextBubble], quy toạ độ về ảnh chụp gốc.
      * [lineSink] (nếu có) nhận khung từng dòng chữ Nhật/Trung của các khối được giữ lại, cũng ở toạ độ ảnh gốc.
      */
-    private fun toBubbles(result: Text, region: IntTile, scale: Float, strict: Boolean, lineSink: MutableList<Box>? = null): List<TextBubble> {
+    private fun toBubbles(
+        result: Text, region: IntTile, scale: Float, strict: Boolean,
+        lineSink: MutableList<Box>? = null, lineBubbles: MutableList<TextBubble>? = null
+    ): List<TextBubble> {
         val bubbles = mutableListOf<TextBubble>()
         for (block in result.textBlocks) {
             val box = block.boundingBox ?: continue
@@ -329,6 +355,20 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
                 box.right / scale + region.left, box.bottom / scale + region.top
             )
             bubbles += TextBubble(rect, text, vertical, charSize, confidence)
+            // Từng dòng của khối đã được giữ (kèm chữ + độ tin cậy riêng) để sau này tách khung bị gộp.
+            if (lineBubbles != null) for (l in kept) {
+                val lb = l.boundingBox ?: continue
+                val lt = cleanup(l.text, vertical)
+                if (!JP_REGEX.containsMatchIn(lt)) continue
+                lineBubbles += TextBubble(
+                    Box(
+                        lb.left / scale + region.left, lb.top / scale + region.top,
+                        lb.right / scale + region.left, lb.bottom / scale + region.top
+                    ),
+                    lt, vertical, lineSize(l, vertical) / scale,
+                    if (l.confidence > 0f) l.confidence else 0.7f
+                )
+            }
             if (lineSink != null) for (l in kept) {
                 val lb = l.boundingBox ?: continue
                 if (!JP_REGEX.containsMatchIn(l.text)) continue

@@ -177,6 +177,99 @@ object BubbleOps {
         return common >= GROW_MIN_COMMON && common >= GROW_MIN_SHARE * b.length
     }
 
+    // ------------------------------------------------------------------ tách khung bị gộp quá lớn (dịch offline)
+
+    /** Một dòng OCR sạch phải có ít nhất ngần này diện tích (của chính dòng) nằm trong khung thì mới tính là thuộc khung. */
+    const val SPLIT_LINE_INSIDE = 0.6f
+    /**
+     * Hai cột (chữ dọc) hoặc hai dòng (chữ ngang) liền kề chỉ thuộc cùng một bóng thoại nếu chồng nhau ít nhất
+     * ngần này (so với cột/dòng ngắn hơn) theo chiều chạy của chữ. Hai cột sát nhau nhưng chồng 0% theo chiều
+     * dọc là hai cụm xếp so le (hai câu / hai bóng thoại), không phải hai cột của một câu.
+     */
+    const val SPLIT_ALONG_OVERLAP = 0.25f
+    /**
+     * Chỉ tách khi các dòng sạch tìm được trong khung chứa ít nhất ngần này độ dài chữ của khung gốc.
+     * Nếu thấp hơn, khung gốc còn chữ mà các lượt sạch không thấy (chỉ lượt OUTLINE đọc được); tách lúc đó
+     * sẽ làm mất chữ nên giữ nguyên.
+     */
+    const val SPLIT_MIN_COVER = 0.6f
+
+    /**
+     * Tách các khung chữ bị gộp quá lớn trước khi dịch offline.
+     *
+     * Lỗi gốc: [dedupe] giữ ứng viên điểm cao nhất, và ứng viên đó có thể là một khối do lượt OUTLINE ghép nhầm
+     * nhiều cụm chữ khác nhau (kể cả chữ ngang lẫn chữ dọc) thành MỘT khung, với chữ đọc sai và trộn lẫn các cột.
+     * Dịch nguyên khung đó thì bản dịch trộn chữ của nhiều câu.
+     *
+     * Cách làm: với mỗi khung trong [items], lấy các dòng OCR sạch [lines] (từng dòng = một cột chữ dọc hoặc một
+     * dòng ngang, đã khử trùng, từ các lượt nguyên ảnh + ENHANCED) nằm trong khung, rồi gom lại bằng [sameBubble]:
+     * khác hướng chữ, cách nhau quá [MERGE_GAP] cỡ chữ, hoặc không chồng nhau theo chiều chữ thì là cụm khác.
+     * Từ 2 cụm trở lên thì thay khung đó bằng mỗi cụm một khung (chữ ghép lại từ chính các dòng sạch). Khung chỉ
+     * có 0-1 cụm, hoặc không đủ chữ sạch để thay thế ([SPLIT_MIN_COVER]), được giữ nguyên.
+     * Mỗi dòng chỉ dùng cho một khung (dòng đã tách xong không bị khung sau lấy lại).
+     */
+    fun splitMerged(
+        items: List<TextBubble>, lines: List<TextBubble>, log: ((String) -> Unit)? = null
+    ): List<TextBubble> {
+        val taken = BooleanArray(lines.size)
+        val out = ArrayList<TextBubble>()
+        for (b in items) {
+            val idx = lines.indices.filter { i ->
+                val r = lines[i].rect
+                !taken[i] && r.area > 0f && b.rect.intersectArea(r) / r.area >= SPLIT_LINE_INSIDE
+            }
+            if (idx.size < 2) { out += b; continue }
+            val groups = clusterLines(idx.map { lines[it] })
+            if (groups.size < 2) { out += b; continue }
+            val cover = groups.sumOf { g -> g.sumOf { it.text.length } }
+            if (cover < SPLIT_MIN_COVER * b.text.length) {
+                log?.invoke("  giữ nguyên khung ${b.rect} (${groups.size} cụm nhưng chữ sạch chỉ $cover/${b.text.length} ký tự)")
+                out += b; continue
+            }
+            idx.forEach { taken[it] = true }
+            val parts = groups.map { joinLines(it) }
+            log?.invoke("  tách khung ${b.rect} \"${b.text.take(16)}\" thành ${parts.size} khung:")
+            parts.forEach { log?.invoke("    → ${it.rect} ${if (it.vertical) "DỌC" else "NGANG"} \"${it.text}\"") }
+            out += parts
+        }
+        return out
+    }
+
+    /** Hai dòng OCR có thuộc cùng một bóng thoại không (xem [SPLIT_ALONG_OVERLAP], [MERGE_GAP]). */
+    internal fun sameBubble(a: TextBubble, b: TextBubble): Boolean {
+        if (a.vertical != b.vertical) return false
+        val gap = max(a.charSize, b.charSize) * MERGE_GAP
+        return if (a.vertical) {
+            val across = max(a.rect.left, b.rect.left) - min(a.rect.right, b.rect.right)       // khe giữa hai cột
+            val along = min(a.rect.bottom, b.rect.bottom) - max(a.rect.top, b.rect.top)        // đoạn chung theo chiều dọc
+            across <= gap && along >= SPLIT_ALONG_OVERLAP * min(a.rect.height, b.rect.height)
+        } else {
+            val across = max(a.rect.top, b.rect.top) - min(a.rect.bottom, b.rect.bottom)       // khe giữa hai dòng
+            val along = min(a.rect.right, b.rect.right) - max(a.rect.left, b.rect.left)        // đoạn chung theo chiều ngang
+            across <= gap && along >= SPLIT_ALONG_OVERLAP * min(a.rect.width, b.rect.width)
+        }
+    }
+
+    private fun clusterLines(ls: List<TextBubble>): List<List<TextBubble>> {
+        val parent = IntArray(ls.size) { it }
+        fun root(i: Int): Int { var r = i; while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }; return r }
+        for (i in ls.indices) for (j in i + 1 until ls.size) if (sameBubble(ls[i], ls[j])) parent[root(i)] = root(j)
+        return ls.indices.groupBy { root(it) }.values.map { g -> g.map { ls[it] } }
+    }
+
+    /** Ghép các dòng của một cụm thành một khung: cột dọc đọc phải→trái, dòng ngang đọc trên→dưới. */
+    private fun joinLines(g: List<TextBubble>): TextBubble {
+        val vertical = g[0].vertical
+        val sorted = if (vertical) g.sortedByDescending { it.rect.centerX } else g.sortedBy { it.rect.top }
+        val rect = Box(sorted[0].rect).apply { sorted.forEach { union(it.rect) } }
+        val totalLen = g.sumOf { it.text.length }.coerceAtLeast(1)
+        return TextBubble(
+            rect, sorted.joinToString("") { it.text }, vertical,
+            g.map { it.charSize }.average().toFloat(),
+            g.sumOf { (it.confidence * it.text.length).toDouble() }.toFloat() / totalLen
+        )
+    }
+
     /**
      * Xếp theo thứ tự đọc: chia thành các hàng từ trên xuống; trong mỗi hàng đi từ phải sang trái
      * (hoặc trái sang phải nếu [rtl] = false). Một khung thuộc hàng nào nếu tâm dọc của nó nằm

@@ -240,17 +240,24 @@ class ScreenTranslateService : Service() {
                 toast("Gemini (kết hợp) lỗi → dịch offline từ OCR. (${e.message})")
             }
         }
-        return translateOffline(found, page)
+        return translateOffline(bmp, page)
     }
 
     /**
      * Dịch offline (ML Kit) từ kết quả OCR. Khác với Gemini (tự loại vùng không phải chữ truyện),
      * ở đây phải tự lọc: ColumnFinder tìm cột chữ theo hình học nên có thể trúng nét vẽ (áo choàng, dây
      * đai, thanh trạng thái...). Những vùng này OCR đọc ra rỗng, nếu cứ vẽ thì thành ô trắng đè lên tranh.
-     * Chỉ xét văn bản, KHÔNG xét độ tin cậy: cột chữ thật nhưng OCR gộp từ khung khác vẫn có conf = 0.
+     * Chỉ xét văn bản, KHÔNG xét độ tin cậy.
+     *
+     * Khung đầu vào là khung ML Kit đã tách ([JapaneseOcr.offlineBubbles]): khung bị gộp quá lớn (nhiều cụm chữ,
+     * nhiều cột xếp so le hoặc lẫn chữ ngang với chữ dọc) được tách lại theo từng cụm trước khi dịch, để bản dịch
+     * không trộn chữ giữa các cột. Cũng vì vậy không dùng khối cột của chế độ Gemini kết hợp ở đây: khối cột
+     * to hơn chữ thật và chữ của nó là chữ gợi ý ghép từ nhiều khung ML Kit.
      */
-    private suspend fun translateOffline(found: List<TextBubble>, page: PageInfo): List<Pair<TextBubble, String>> {
+    private suspend fun translateOffline(bmp: Bitmap, page: PageInfo): List<Pair<TextBubble, String>> {
+        val found = ocr!!.offlineBubbles()
         val readable = found.filter { b -> b.text.any { it.isLetterOrDigit() } }
+        ocr?.debug?.saveAnnotated("98-offline-boxes", bmp, readable.mapIndexed { i, b -> "o${i + 1}" to b.rect })
         val dropped = found.size - readable.size
         if (dropped > 0) ocr?.debug?.line("Dịch offline: bỏ $dropped vùng OCR rỗng (không có chữ), giữ ${readable.size}")
         if (readable.isEmpty()) return emptyList()
