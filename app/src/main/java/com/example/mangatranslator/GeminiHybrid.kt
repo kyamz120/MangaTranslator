@@ -314,34 +314,95 @@ class GeminiHybridTranslator(
                 out += b.copy(text = ja.ifEmpty { b.text }) to vi
             }
             debug?.line("  → hiển thị ${out.size}/${bubbles.size} khung")
-            val kept = dropEchoes(out)
+            val kept = BubbleOps.dropEchoes(out) { s -> debug?.line(s) }
             if (kept.size != out.size) debug?.line("  → bỏ ${out.size - kept.size} vùng lặp (chữ đã nằm trong vùng kề bên)")
             out.clear(); out.addAll(kept)
             if (RECOVER_MISSED) out += recoverMissed(missedArr, bubbles, page.width, page.height)
-            out
+            repairLeftovers(out)
         } finally {
             conn.disconnect()
         }
     }
 
     /**
-     * Hai vùng sát nhau mà chữ Gemini đọc của vùng này nằm trọn trong vùng kia (vd một cột bị lặp trong khối
-     * lớn hơn) thì bỏ vùng ngắn hơn; trùng hệt nhau thì bỏ vùng sau.
+     * Bản dịch còn sót chữ Hán/Nhật (vd "dị类") thì nhờ Gemini viết lại RIÊNG các vùng đó trong một lần gọi
+     * chỉ có chữ (không ảnh, rất nhẹ). Lỗi ở bước này không làm mất trang: giữ nguyên bản dịch cũ.
+     * Bản viết lại mà vẫn còn chữ Hán/Nhật hoặc rỗng thì cũng giữ bản cũ.
      */
-    private fun dropEchoes(items: List<Pair<TextBubble, String>>): List<Pair<TextBubble, String>> {
-        fun norm(t: String) = t.filter { it.isLetterOrDigit() }
-        val keys = items.map { norm(it.first.text) }
-        val drop = BooleanArray(items.size)
-        for (i in items.indices) for (j in items.indices) {
-            if (i == j || drop[j] || keys[i].length < 3 || keys[i].length > keys[j].length) continue
-            if (keys[i].length == keys[j].length && i < j) continue
-            if (!keys[j].contains(keys[i])) continue
-            val a = items[i].first; val b = items[j].first
-            val near = max(a.charSize, b.charSize) * 1.5f
-            val ra = Box(a.rect).also { it.inset(-near, -near) }
-            if (ra.intersects(b.rect)) { drop[i] = true; break }
+    private suspend fun repairLeftovers(items: List<Pair<TextBubble, String>>): List<Pair<TextBubble, String>> {
+        val bad = items.indices.filter { BubbleOps.hasCjk(items[it].second) }
+        if (bad.isEmpty()) return items
+        debug?.line("  → ${bad.size} bản dịch còn sót chữ Hán/Nhật, nhờ Gemini viết lại riêng các vùng này: " +
+            bad.joinToString { "#${it + 1}" })
+        val fixed = try {
+            callRepair(bad.map { it to items[it] })
+        } catch (e: Exception) {
+            debug?.line("  lỗi khi sửa chữ sót, giữ bản dịch cũ: ${e.message}")
+            return items
         }
-        return items.filterIndexed { i, _ -> !drop[i] }
+        return items.mapIndexed { i, item ->
+            val f = fixed[i]
+            if (f != null && f.isNotBlank() && !BubbleOps.hasCjk(f)) {
+                debug?.line("  #${i + 1} sửa: \"${item.second}\" → \"$f\"")
+                item.first to f
+            } else item
+        }
+    }
+
+    /** Một lần gọi chỉ có chữ: viết lại bản dịch của các vùng [bad] (chỉ số trong danh sách → (khung, bản dịch)) cho sạch chữ Hán/Nhật. */
+    private suspend fun callRepair(bad: List<Pair<Int, Pair<TextBubble, String>>>): Map<Int, String> = withContext(Dispatchers.IO) {
+        val langName = if (target == "vi") "tiếng Việt" else "English"
+        val system = "Bạn là dịch giả manga chuyên nghiệp. Mỗi mục gồm: id, text gốc (${SourceLang.name(source)}) và bản dịch hiện tại " +
+            "còn sót chữ Hán/Nhật/Trung lẫn trong câu $langName. Hãy viết lại bản dịch HOÀN TOÀN bằng $langName: dịch nghĩa " +
+            "các từ còn sót (tên riêng thì phiên âm), giữ nguyên phần đã dịch tốt, giữ nguyên xuống dòng và dấu câu. " +
+            "Chỉ trả về MỘT đối tượng JSON {\"items\": [{\"id\": số, \"translation\": chuỗi}, ...]}, đúng mỗi id một lần, không giải thích." +
+            GeminiSafety.FAITHFUL_RULE
+        val list = JSONArray()
+        for ((idx, pair) in bad) {
+            list.put(JSONObject().put("id", idx + 1).put("text", pair.first.text).put("translation", pair.second))
+        }
+        fun type(t: String) = JSONObject().put("type", t)
+        val item = type("OBJECT")
+            .put("properties", JSONObject().put("id", type("INTEGER")).put("translation", type("STRING")))
+            .put("required", JSONArray().put("id").put("translation"))
+        val schema = type("OBJECT")
+            .put("properties", JSONObject().put("items", type("ARRAY").put("items", item)))
+            .put("required", JSONArray().put("items"))
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system))))
+            .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts",
+                JSONArray().put(JSONObject().put("text", list.toString())))))
+            .put("safetySettings", GeminiSafety.settings())
+            .put("generationConfig", JSONObject()
+                .put("temperature", 0.2)
+                .put("responseMimeType", "application/json")
+                .put("responseSchema", schema))
+        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/" +
+            URLEncoder.encode(model, "UTF-8") + ":generateContent")
+        val conn = url.openConnection() as HttpURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 20000
+            conn.readTimeout = 60000
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.setRequestProperty("x-goog-api-key", apiKey)
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val resp = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+            if (code !in 200..299) throw IOException("Gemini lỗi $code: ${errorMessage(resp)}")
+            val root = JSONObject(GeminiSafety.extractText(resp).trim())
+            val arr = root.optJSONArray("items") ?: JSONArray()
+            val out = HashMap<Int, String>()
+            for (k in 0 until arr.length()) {
+                val o = arr.optJSONObject(k) ?: continue
+                val id = o.optInt("id", -1)
+                if (id >= 1) out[id - 1] = o.optString("translation", "").trim()
+            }
+            out
+        } finally {
+            conn.disconnect()
+        }
     }
 
     /**

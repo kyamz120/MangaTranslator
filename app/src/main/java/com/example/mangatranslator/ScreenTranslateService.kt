@@ -11,7 +11,9 @@ import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.*
 import android.widget.TextView
 import android.widget.Toast
@@ -42,6 +44,8 @@ class ScreenTranslateService : Service() {
     private var bubble: TextView? = null
     private lateinit var bubbleParams: WindowManager.LayoutParams
     private var resultView: View? = null
+    private var menuView: View? = null
+    private val handler = Handler(Looper.getMainLooper())
     private var busy = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -165,27 +169,100 @@ class ScreenTranslateService : Service() {
         var startX = 0; var startY = 0
         var touchX = 0f; var touchY = 0f
         var moved = false
+        var longPressed = false
+        // Bấm giữ (không kéo) -> mở menu chọn ngôn ngữ
+        val longPress = Runnable {
+            if (!moved) {
+                longPressed = true
+                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                showMenu()
+            }
+        }
         view.setOnTouchListener { v, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
                     startX = bubbleParams.x; startY = bubbleParams.y
-                    touchX = e.rawX; touchY = e.rawY; moved = false
+                    touchX = e.rawX; touchY = e.rawY; moved = false; longPressed = false
+                    handler.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = e.rawX - touchX; val dy = e.rawY - touchY
-                    if (abs(dx) > slop || abs(dy) > slop) moved = true
+                    if (abs(dx) > slop || abs(dy) > slop) { moved = true; handler.removeCallbacks(longPress) }
                     if (moved) {
                         bubbleParams.x = startX + dx.toInt()
                         bubbleParams.y = startY + dy.toInt()
                         wm.updateViewLayout(v, bubbleParams)
                     }
                 }
-                MotionEvent.ACTION_UP -> if (!moved) onBubbleClick()
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPress)
+                    if (!moved && !longPressed) onBubbleClick()
+                }
+                MotionEvent.ACTION_CANCEL -> handler.removeCallbacks(longPress)
             }
             true
         }
         wm.addView(view, bubbleParams)
         bubble = view
+    }
+
+    /** Menu bấm giữ: chọn ngôn ngữ dịch ra + ngôn ngữ gốc của truyện, áp dụng ngay không cần mở lại app. */
+    private fun showMenu() {
+        if (busy) { toast("Đang dịch, thử lại sau khi xong"); return }
+        hideMenu()
+        val sp = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val menu = QuickMenu.build(
+            this, sp.getString(Prefs.TARGET, "vi")!!, sp.getString(Prefs.SOURCE, "ja")!!,
+            onTarget = { applyLanguage(target = it) },
+            onSource = { applyLanguage(source = it) },
+            onStop = { hideMenu(); stopSelf() }       // onDestroy sẽ gỡ nút, bản dịch và dừng chụp màn hình
+        )
+        // Chạm ra ngoài menu thì đóng
+        menu.setOnTouchListener { _, e -> if (e.action == MotionEvent.ACTION_OUTSIDE) hideMenu(); false }
+
+        val d = resources.displayMetrics.density
+        val w = (QuickMenu.WIDTH_DP * d).toInt()
+        val gap = (8 * d).toInt()
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        var x = bubbleParams.x + bubbleParams.width + gap            // ưu tiên bên phải nút
+        if (x + w > screenW) x = (bubbleParams.x - gap - w).coerceAtLeast(0)
+        val y = bubbleParams.y.coerceAtMost((screenH - (QuickMenu.HEIGHT_DP * d).toInt()).coerceAtLeast(0))
+        val params = WindowManager.LayoutParams(
+            w, WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START; this.x = x; this.y = y }
+        wm.addView(menu, params)
+        menuView = menu
+    }
+
+    private fun hideMenu() {
+        menuView?.let { runCatching { wm.removeView(it) } }
+        menuView = null
+    }
+
+    /** Lưu ngôn ngữ mới và dựng lại bộ OCR/bộ dịch tương ứng (bản dịch đang hiện, nếu có, là của ngôn ngữ cũ nên bỏ). */
+    private fun applyLanguage(target: String? = null, source: String? = null) {
+        hideMenu()
+        if (busy) { toast("Đang dịch, thử lại sau khi xong"); return }
+        val sp = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
+        val oldTarget = sp.getString(Prefs.TARGET, "vi")!!
+        val oldSource = sp.getString(Prefs.SOURCE, "ja")!!
+        val newTarget = target ?: oldTarget
+        val newSource = source ?: oldSource
+        if (newTarget == oldTarget && newSource == oldSource) return
+
+        sp.edit().putString(Prefs.TARGET, newTarget).putString(Prefs.SOURCE, newSource).apply()
+        removeResult()
+        translator?.close()
+        if (newSource != oldSource) {
+            ocr?.close()
+            ocr = JapaneseOcr(if (JapaneseOcr.DEBUG_DUMP) DebugDump(this) else null, newSource)
+        }
+        translator = createTranslator()
+        toast("${SourceLang.name(newSource).replaceFirstChar { it.uppercase() }} → ${QuickMenu.targetName(newTarget)}")
     }
 
     private fun onBubbleClick() {
@@ -304,6 +381,8 @@ class ScreenTranslateService : Service() {
 
     override fun onDestroy() {
         scope.cancel()
+        handler.removeCallbacksAndMessages(null)
+        hideMenu()
         removeResult()
         bubble?.let { runCatching { wm.removeView(it) } }
         capturer?.release()

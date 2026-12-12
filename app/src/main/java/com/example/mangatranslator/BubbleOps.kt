@@ -235,6 +235,90 @@ object BubbleOps {
         return out
     }
 
+    // ------------------------------------------------------------------ loại vùng Gemini đọc lặp + chữ Hán sót trong bản dịch
+
+    /** So khớp mờ chỉ áp dụng khi chữ Gemini đọc của vùng bị xét dài ít nhất ngần này ký tự (tránh nhầm câu ngắn giống nhau). */
+    const val ECHO_MIN_FUZZY = 6
+    /** Tỉ lệ cụm 3 ký tự của vùng bị xét nằm trong vùng kề bên để coi là "lặp lại" (>= 80%). */
+    const val ECHO_COVER = 0.8f
+
+    /**
+     * Hai vùng sát nhau mà chữ Gemini đọc của vùng này nằm trong vùng kia thì bỏ vùng ngắn hơn (trùng hệt nhau
+     * thì bỏ vùng sau). "Nằm trong" gồm cả:
+     *  - nằm trọn (chuỗi con), ví dụ một cột bị lặp trong khối lớn hơn;
+     *  - nằm gần trọn: >= [ECHO_COVER] số cụm 3 ký tự của vùng ngắn có mặt trong vùng dài ([ECHO_MIN_FUZZY] ký tự
+     *    trở lên). Đây là trường hợp Gemini đọc từ ảnh cắt lấn sang bóng thoại bên cạnh rồi thêm/bớt vài ký tự
+     *    ("络……" + câu của bóng kề + câu đó lặp lại lần nữa), nên không còn là chuỗi con đúng nghĩa.
+     */
+    fun dropEchoes(
+        items: List<Pair<TextBubble, String>>, log: ((String) -> Unit)? = null
+    ): List<Pair<TextBubble, String>> {
+        fun norm(t: String) = t.filter { it.isLetterOrDigit() }
+        val keys = items.map { norm(it.first.text) }
+        val drop = BooleanArray(items.size)
+        for (i in items.indices) for (j in items.indices) {
+            if (i == j || drop[j] || keys[i].length < 3 || keys[i].length > keys[j].length) continue
+            if (keys[i].length == keys[j].length && i < j) continue
+            val a = items[i].first; val b = items[j].first
+            val near = max(a.charSize, b.charSize) * 1.5f
+            val ra = Box(a.rect).also { it.inset(-near, -near) }
+            if (!ra.intersects(b.rect)) continue
+            val exact = keys[j].contains(keys[i])
+            val fuzzy = !exact && keys[i].length >= ECHO_MIN_FUZZY && gramCoverage(keys[i], keys[j]) >= ECHO_COVER
+            if (exact || fuzzy) {
+                drop[i] = true
+                log?.invoke("  vùng lặp: ${a.rect} \"${keys[i].take(14)}\" đã nằm ${if (exact) "trọn" else "gần trọn"} trong ${b.rect}")
+                break
+            }
+        }
+        return items.filterIndexed { i, _ -> !drop[i] }
+    }
+
+    /** Tỉ lệ cụm 3 ký tự liên tiếp của [small] có mặt trong [big]. */
+    private fun gramCoverage(small: String, big: String): Float {
+        val grams = (0..small.length - 3).map { small.substring(it, it + 3) }
+        if (grams.isEmpty()) return 0f
+        return grams.count { big.contains(it) }.toFloat() / grams.size
+    }
+
+    /** Có chữ Hán hoặc Kana (hiragana/katakana) lẫn trong [s] không. Dấu câu CJK như 「」…、 KHÔNG tính. */
+    fun hasCjk(s: String): Boolean = s.any { c ->
+        c in '\u3400'..'\u9FFF' || c in '\uF900'..'\uFAFF' || c in '\u3041'..'\u30FF'
+    }
+
+    // ------------------------------------------------------------------ loại biểu tượng giao diện (mũi tên, nút menu...)
+
+    /** Dải sát mép TRÊN màn hình (tỉ lệ chiều cao) coi là thanh trạng thái / thanh công cụ của ứng dụng đọc truyện. */
+    const val UI_TOP_FRAC = 0.06f
+    /** Từ đây trở xuống (tỉ lệ chiều cao) là thanh điều hướng của ứng dụng đọc truyện (mũi tên, menu, trang chủ...). */
+    const val UI_BOTTOM_FRAC = 0.88f
+    /**
+     * ML Kit hay đọc các biểu tượng (←, →, ☰, nhà...) thành MỘT ký tự giống chữ Hán/Nhật: "个", "三", "一"...
+     * Khi ra hai ký tự thì chỉ coi là biểu tượng nếu cả hai thuộc nhóm nét đơn giản này.
+     */
+    private const val ICON_GLYPHS = "个三一二十口回人入凵囗〇○"
+
+    /**
+     * Khung này có phải biểu tượng giao diện không: nằm trọn trong dải mép trên/dưới màn hình ([UI_TOP_FRAC],
+     * [UI_BOTTOM_FRAC]), chỉ có 0-1 ký tự (hoặc 2 ký tự nét đơn giản) và nhỏ cỡ một ký tự.
+     * Chữ truyện nhiều ký tự ở sát mép (kể cả hai chữ như "哦哦") KHÔNG bị loại.
+     */
+    fun isUiIcon(b: TextBubble, screenH: Int): Boolean {
+        val inStrip = b.rect.top >= screenH * UI_BOTTOM_FRAC || b.rect.bottom <= screenH * UI_TOP_FRAC
+        if (!inStrip) return false
+        val glyphs = b.text.filter { it.isLetterOrDigit() }
+        val tiny = glyphs.length <= 1 || (glyphs.length == 2 && glyphs.all { it in ICON_GLYPHS })
+        return tiny && max(b.rect.width, b.rect.height) <= 3f * max(b.charSize, 1f)
+    }
+
+    /** Bỏ các biểu tượng giao diện ([isUiIcon]) khỏi danh sách khung, ghi log từng khung bị bỏ. */
+    fun dropUiIcons(items: List<TextBubble>, screenH: Int, log: ((String) -> Unit)? = null): List<TextBubble> =
+        items.filter { b ->
+            val icon = isUiIcon(b, screenH)
+            if (icon) log?.invoke("  bỏ biểu tượng giao diện ${b.rect} \"${b.text}\"")
+            !icon
+        }
+
     /** Hai dòng OCR có thuộc cùng một bóng thoại không (xem [SPLIT_ALONG_OVERLAP], [MERGE_GAP]). */
     internal fun sameBubble(a: TextBubble, b: TextBubble): Boolean {
         if (a.vertical != b.vertical) return false

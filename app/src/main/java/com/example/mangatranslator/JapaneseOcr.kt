@@ -35,22 +35,18 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
 
     private enum class Variant { ORIGINAL, ENHANCED, OUTLINE, INVERTED }
 
-    /** Khung ML Kit (đã khử trùng + gộp) và các dòng OCR sạch của lần [recognize] gần nhất, dùng cho [offlineBubbles]. */
-    private var lastMlkit: List<TextBubble> = emptyList()
-    private var lastLines: List<TextBubble> = emptyList()
-
     /**
-     * Khung dùng để dịch offline: các khung ML Kit của lần quét gần nhất, trong đó khung nào bị gộp quá lớn
-     * (nhiều cụm chữ khác nhau dính làm một, chữ trộn giữa các cột) được tách lại theo từng cụm cột
-     * (xem [BubbleOps.splitMerged]). Chữ offline chỉ đến từ ML Kit nên không dùng khối cột của chế độ Gemini
-     * kết hợp (khung to hơn chữ thật, kèm chữ gợi ý của nhiều khung ML Kit cộng lại).
+     * Khung ML Kit của lần [recognize] gần nhất sau khi đã tách các khung bị gộp quá lớn
+     * (xem [BubbleOps.splitMerged]): nhiều cụm chữ khác nhau dính làm một khung, chữ trộn giữa các cột.
+     * Cả dịch offline lẫn chế độ Gemini kết hợp đều dùng danh sách này làm khung vẽ, vì khung ML Kit ôm sát
+     * chữ thật (khối cột hình học có thể to hơn chữ, lệch khỏi chữ hoặc nối nhiều bóng thoại làm một).
      */
+    private var lastUnits: List<TextBubble> = emptyList()
+
+    /** Khung dùng để dịch offline: các khung ML Kit đã tách của lần quét gần nhất, xếp theo thứ tự đọc. */
     fun offlineBubbles(): List<TextBubble> {
-        val lines = BubbleOps.dedupe(lastLines)
-        debug?.line("=== Dịch offline: ${lastMlkit.size} khung ML Kit, ${lines.size} dòng OCR sạch dùng để tách khung gộp ===")
-        val split = BubbleOps.splitMerged(lastMlkit, lines) { s -> debug?.line(s) }
-        val out = BubbleOps.readingOrder(split)
-        debug?.line("  → ${out.size} khung để dịch offline (${out.size - lastMlkit.size} khung thêm do tách)")
+        val out = BubbleOps.readingOrder(lastUnits)
+        debug?.line("=== Dịch offline: dùng ${out.size} khung ML Kit đã tách ===")
         return out
     }
 
@@ -107,13 +103,20 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
         val growOn = GROW_BOXES && columnBlocks
         val growLines = mutableListOf<String>()
         val mlkit = BubbleOps.finish(all, growFrom = if (growOn) clean else null, log = { s -> growLines.add(s) })
-        lastMlkit = mlkit
-        lastLines = cleanLines
         debug?.line("=== OCR ML Kit: ${mlkit.size} khung từ ${all.size} khối sau các lượt ===")
         mlkit.forEach { debug?.line("  ${fmt(it)}") }
         growLines.forEach { debug?.line(it) }
 
-        val result = if (columnBlocks) assembleBlocks(mlkit, columns, bitmap.height) else mlkit
+        // Tách khung ML Kit bị gộp quá lớn, dựa trên các dòng OCR sạch (từng cột / dòng) nằm trong khung.
+        val lines = BubbleOps.dedupe(cleanLines)
+        debug?.line("=== Tách khung bị gộp: ${mlkit.size} khung ML Kit, ${lines.size} dòng OCR sạch làm chứng ===")
+        val split = BubbleOps.splitMerged(mlkit, lines) { s -> debug?.line(s) }
+        debug?.line("  → ${split.size} khung (${split.size - mlkit.size} khung thêm do tách)")
+        // Biểu tượng giao diện (mũi tên, nút menu ở thanh điều hướng) bị ML Kit đọc thành 1 ký tự: bỏ cho mọi chế độ.
+        val units = BubbleOps.dropUiIcons(split, bitmap.height) { s -> debug?.line(s) }
+        lastUnits = units
+
+        val result = if (columnBlocks) assembleBlocks(units, columns, bitmap.height) else units
         if (columnBlocks) {
             debug?.line("=== KHUNG GỬI CHO GEMINI (${result.size}) ===")
             result.forEachIndexed { i, b -> debug?.line("  #${i + 1} ${fmt(b)}") }
@@ -123,22 +126,21 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
     }
 
     /**
-     * Khung chế độ kết hợp = các cột gộp thành khối (một đoạn thoại nhiều cột) + những khung ML Kit
-     * tìm được ở chỗ không có cột nào (ví dụ tiêu đề ngang). Chữ ML Kit chồng lên khối cột thành gợi ý.
+     * Khung chế độ kết hợp = các khung ML Kit (đã tách khung gộp, ôm sát chữ thật, chữ OCR làm gợi ý) cộng
+     * với những khối cột mà ML Kit KHÔNG thấy chữ nào (chữ to, chữ cách điệu...), để Gemini đọc từ ảnh cắt.
+     *
+     * Khối cột không còn dùng làm khung vẽ ở chỗ ML Kit đã có chữ: khối cột nối chuỗi các cột kề nhau nên có thể
+     * thành một khung khổng lồ trùm nhiều bóng thoại (chữ bị trộn), hoặc lệch khỏi chữ thật nên bản dịch
+     * không che hết chữ gốc. Khối cột nào chứa/đè lên một khung ML Kit (>= [HINT_OVERLAP]) thì bỏ.
      */
-    private fun assembleBlocks(mlkit: List<TextBubble>, columns: List<TextColumn>, screenH: Int): List<TextBubble> {
-        val blocks = joinColumns(columns).map { blk ->
-            val hint = mlkit.filter { BubbleOps.overlapRatio(it.rect, blk.rect) >= HINT_OVERLAP }
-                .sortedByDescending { it.rect.centerX }.joinToString("") { it.text }
-            blk.copy(text = hint)
+    private fun assembleBlocks(units: List<TextBubble>, columns: List<TextColumn>, screenH: Int): List<TextBubble> {
+        val blocks = joinColumns(columns)
+        val extra = blocks.filter { b ->
+            units.none { u -> BubbleOps.overlapRatio(u.rect, b.rect) >= HINT_OVERLAP } && !BubbleOps.isUiIcon(b, screenH)
         }
-        val others = mlkit.filter { m -> blocks.none { BubbleOps.overlapRatio(m.rect, it.rect) >= HINT_OVERLAP } }
-        // Khối cột mà một khung ML Kit lẻ đã phủ >= 30% diện tích thì bỏ (tránh khung mảnh dài trùng chữ)
-        val keptBlocks = blocks.filter { b ->
-            others.none { m -> b.rect.area > 0f && m.rect.intersectArea(b.rect) / b.rect.area >= 0.3f }
-        }
+        debug?.line("  khối cột: ${blocks.size} khối, giữ ${extra.size} khối ở chỗ ML Kit không thấy chữ, bỏ ${blocks.size - extra.size} khối đã có chữ ML Kit")
         // Chữ bị cắt ở mép dưới màn hình thì bỏ, lần cuộn sau sẽ dịch đủ
-        return BubbleOps.readingOrder(mergeAdjacent((keptBlocks + others).filter { it.rect.bottom < screenH - 2 }))
+        return BubbleOps.readingOrder(mergeAdjacent((units + extra).filter { it.rect.bottom < screenH - 2 }))
     }
 
     /**

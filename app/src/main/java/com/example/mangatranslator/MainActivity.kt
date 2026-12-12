@@ -43,6 +43,21 @@ class MainActivity : AppCompatActivity() {
     private val notifLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    /** Ngôn ngữ có thể đã đổi từ menu bấm giữ nút 訳: đọc lại để màn hình cài đặt không ghi đè bằng giá trị cũ. */
+    override fun onResume() {
+        super.onResume()
+        syncRadio(langGroup, Prefs.TARGET, "vi")
+        syncRadio(sourceGroup, Prefs.SOURCE, "ja")
+    }
+
+    private fun syncRadio(g: RadioGroup, key: String, default: String) {
+        val v = prefs.getString(key, default)
+        for (i in 0 until g.childCount) {
+            val rb = g.getChildAt(i) as? RadioButton ?: continue
+            if (rb.tag == v) { g.check(rb.id); break }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val pad = (16 * resources.displayMetrics.density).toInt()
