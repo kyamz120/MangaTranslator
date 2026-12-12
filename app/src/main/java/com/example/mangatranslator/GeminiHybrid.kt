@@ -12,10 +12,14 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.EOFException
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
+import javax.net.ssl.SSLException
 import kotlin.math.max
 import kotlin.math.min
 
@@ -51,12 +55,23 @@ class GeminiHybridTranslator(
                 last = e
                 if (attempt < 2) delay(1000L shl attempt)
             } catch (e: IOException) {
-                debug?.line("  lần ${attempt + 1} lỗi: ${e.message}")
-                throw e
+                if (isTransientNetwork(e)) {
+                    // Mạng chập chờn (vd "Software caused connection abort"): thử lại thay vì bỏ cả trang sang dịch offline
+                    debug?.line("  lần ${attempt + 1} lỗi mạng tạm thời: ${e.message}")
+                    last = e
+                    if (attempt < 2) delay(1000L shl attempt)
+                } else {
+                    debug?.line("  lần ${attempt + 1} lỗi: ${e.message}")
+                    throw e
+                }
             }
         }
         throw last ?: IOException("Gemini lỗi")
     }
+
+    /** Lỗi do đường truyền (rớt kết nối, hết thời gian chờ, bắt tay TLS hỏng): thử lại được. Lỗi HTTP/nội dung thì không. */
+    private fun isTransientNetwork(e: IOException): Boolean =
+        e is SocketException || e is SocketTimeoutException || e is EOFException || e is SSLException
 
     private class Sheet(val ids: List<Int>, val base64: String)
     private class Shots(val page: String, val sheets: List<Sheet>)

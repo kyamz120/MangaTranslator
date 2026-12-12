@@ -319,18 +319,46 @@ object BubbleOps {
             !icon
         }
 
-    /** Hai dòng OCR có thuộc cùng một bóng thoại không (xem [SPLIT_ALONG_OVERLAP], [MERGE_GAP]). */
+    /** Hai dòng OCR chồng lên nhau ít nhất ngần này (so với dòng nhỏ hơn) là cùng một chữ được đọc hai lần. */
+    const val SPLIT_SAME_TEXT_OVERLAP = 0.10f
+    /** Dòng dài hơn rộng ít nhất ngần này lần thì coi là hướng rõ rệt (hàng ngang / cột dọc), còn lại là chưa rõ. */
+    private const val ORIENT_RATIO = 1.8f
+
+    /** 1 = hàng ngang rõ rệt, -1 = cột dọc rõ rệt, 0 = chưa rõ (gần vuông, vd một ký tự). */
+    private fun orient(r: Box): Int = when {
+        r.width >= ORIENT_RATIO * r.height -> 1
+        r.height >= ORIENT_RATIO * r.width -> -1
+        else -> 0
+    }
+
+    /**
+     * Hai dòng OCR có thuộc cùng một bóng thoại không (xem [SPLIT_ALONG_OVERLAP], [MERGE_GAP]).
+     *
+     * Hướng chữ lấy từ HÌNH DẠNG của từng dòng chứ không từ cờ DỌC/NGANG của khối: ML Kit hay đọc chữ dọc
+     * thành các HÀNG ngang cắt ngang qua các cột (vd "锻好既", "炼歹然"), và các lượt quét khác nhau cho ra cả hai
+     * kiểu đọc của cùng một bóng thoại. Vì vậy:
+     *  - hai dòng chồng lên nhau (cùng một chữ bị đọc hai kiểu) luôn là cùng cụm;
+     *  - hai cột dọc kề nhau phải chồng nhau theo chiều dọc; hai hàng ngang kề nhau phải chồng nhau theo chiều ngang;
+     *  - một hàng ngang rõ rệt và một cột dọc rõ rệt mà không chồng nhau thì là hai cụm khác;
+     *  - các trường hợp còn lại (có dòng gần vuông) chỉ cần chồng nhau theo một chiều nào đó.
+     * Trong mọi trường hợp khe hở giữa hai dòng không quá [MERGE_GAP] cỡ chữ ở cả hai trục.
+     */
     internal fun sameBubble(a: TextBubble, b: TextBubble): Boolean {
-        if (a.vertical != b.vertical) return false
+        val ra = a.rect; val rb = b.rect
+        val smaller = min(ra.area, rb.area)
+        if (smaller > 0f && ra.intersectArea(rb) / smaller >= SPLIT_SAME_TEXT_OVERLAP) return true
         val gap = max(a.charSize, b.charSize) * MERGE_GAP
-        return if (a.vertical) {
-            val across = max(a.rect.left, b.rect.left) - min(a.rect.right, b.rect.right)       // khe giữa hai cột
-            val along = min(a.rect.bottom, b.rect.bottom) - max(a.rect.top, b.rect.top)        // đoạn chung theo chiều dọc
-            across <= gap && along >= SPLIT_ALONG_OVERLAP * min(a.rect.height, b.rect.height)
-        } else {
-            val across = max(a.rect.top, b.rect.top) - min(a.rect.bottom, b.rect.bottom)       // khe giữa hai dòng
-            val along = min(a.rect.right, b.rect.right) - max(a.rect.left, b.rect.left)        // đoạn chung theo chiều ngang
-            across <= gap && along >= SPLIT_ALONG_OVERLAP * min(a.rect.width, b.rect.width)
+        val gapX = max(ra.left, rb.left) - min(ra.right, rb.right)
+        val gapY = max(ra.top, rb.top) - min(ra.bottom, rb.bottom)
+        if (gapX > gap || gapY > gap) return false
+        val okY = min(ra.bottom, rb.bottom) - max(ra.top, rb.top) >= SPLIT_ALONG_OVERLAP * min(ra.height, rb.height)
+        val okX = min(ra.right, rb.right) - max(ra.left, rb.left) >= SPLIT_ALONG_OVERLAP * min(ra.width, rb.width)
+        val oa = orient(ra); val ob = orient(rb)
+        return when {
+            oa == -1 && ob == -1 -> okY          // hai cột dọc kề nhau
+            oa == 1 && ob == 1 -> okX            // hai hàng ngang chồng lên nhau
+            oa != 0 && ob != 0 -> false          // một hàng ngang, một cột dọc, không chồng nhau
+            else -> okX || okY
         }
     }
 
@@ -343,8 +371,10 @@ object BubbleOps {
 
     /** Ghép các dòng của một cụm thành một khung: cột dọc đọc phải→trái, dòng ngang đọc trên→dưới. */
     private fun joinLines(g: List<TextBubble>): TextBubble {
-        val vertical = g[0].vertical
-        val sorted = if (vertical) g.sortedByDescending { it.rect.centerX } else g.sortedBy { it.rect.top }
+        // Cờ dọc/ngang lấy theo số đông các dòng; thứ tự đọc theo hình dạng thật: cột dọc phải→trái, hàng ngang trên→dưới
+        val vertical = g.count { it.vertical } * 2 >= g.size
+        val tallLines = g.count { it.rect.height > it.rect.width } * 2 >= g.size
+        val sorted = if (tallLines) g.sortedByDescending { it.rect.centerX } else g.sortedBy { it.rect.top }
         val rect = Box(sorted[0].rect).apply { sorted.forEach { union(it.rect) } }
         val totalLen = g.sumOf { it.text.length }.coerceAtLeast(1)
         return TextBubble(
