@@ -72,10 +72,7 @@ class ScreenTranslateService : Service() {
             capturer = ScreenCapturer(this, proj) { scope.launch { stopSelf() } }
             val sp = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             BubbleOps.RIGHT_TO_LEFT = sp.getBoolean(Prefs.RTL, true)
-            ocr = JapaneseOcr(
-                if (JapaneseOcr.DEBUG_DUMP) DebugDump(this) else null,
-                sp.getString(Prefs.SOURCE, "ja")!!
-            )
+            ocr = JapaneseOcr(DebugDump(this), sp.getString(Prefs.SOURCE, "ja")!!)
             translator = createTranslator()
             showBubble()
         }
@@ -134,7 +131,7 @@ class ScreenTranslateService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         val notif = NotificationCompat.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .setSmallIcon(R.drawable.ic_stat_translate)
             .setContentTitle("Manga Dịch đang chạy")
             .setContentText("Bấm nút 訳 trên màn hình để dịch")
             .addAction(0, "Dừng", stopIntent)
@@ -215,6 +212,12 @@ class ScreenTranslateService : Service() {
             this, sp.getString(Prefs.TARGET, "vi")!!, sp.getString(Prefs.SOURCE, "ja")!!,
             onTarget = { applyLanguage(target = it) },
             onSource = { applyLanguage(source = it) },
+            debugZip = sp.getBoolean(Prefs.DEBUG_ZIP, true),
+            onDebugZip = { on ->
+                sp.edit().putBoolean(Prefs.DEBUG_ZIP, on).apply()
+                hideMenu()
+                toast(if (on) "Đã bật lưu zip kiểm tra" else "Đã tắt lưu zip kiểm tra")
+            },
             onStop = { hideMenu(); stopSelf() }       // onDestroy sẽ gỡ nút, bản dịch và dừng chụp màn hình
         )
         // Chạm ra ngoài menu thì đóng
@@ -259,7 +262,7 @@ class ScreenTranslateService : Service() {
         translator?.close()
         if (newSource != oldSource) {
             ocr?.close()
-            ocr = JapaneseOcr(if (JapaneseOcr.DEBUG_DUMP) DebugDump(this) else null, newSource)
+            ocr = JapaneseOcr(DebugDump(this), newSource)
         }
         translator = createTranslator()
         toast("${SourceLang.name(newSource).replaceFirstChar { it.uppercase() }} → ${QuickMenu.targetName(newTarget)}")
@@ -370,7 +373,7 @@ class ScreenTranslateService : Service() {
         resultView = null
     }
 
-    /** Ghi file debug (nếu bật) ở luồng nền, rồi báo đường dẫn + kích thước thật của file. */
+    /** Ghi file debug (nếu công tắc đang bật) ở luồng nền, rồi báo đường dẫn + kích thước thật của file. */
     private suspend fun flushDebug() {
         val d = ocr?.debug ?: return
         val msg = withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { d.flush() } ?: return

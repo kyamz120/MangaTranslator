@@ -22,27 +22,33 @@ import java.util.zip.ZipOutputStream
  * vào MỘT file zip (`<thời gian>-debug.zip`), để chỉ cần gửi một file và không bị sót/hỏng khi copy nhiều file.
  * Android 10+: lưu vào Download/MangaDebug (mở bằng app Tệp / Files).
  * Android 8-9: lưu vào Android/data/<package>/files/debug.
+ * Bật/tắt bằng [Prefs.DEBUG_ZIP] (mặc định bật), có tác dụng từ lần dịch kế tiếp.
  * Sau khi ghi, [flush] đọc lại kích thước file để xác nhận, và trả về một dòng thông báo (kể cả khi lỗi).
  */
 class DebugDump(private val context: Context) {
     private var stamp = ""
     private val log = StringBuilder()
     private val entries = LinkedHashMap<String, ByteArray>()
+    private val prefs = context.getSharedPreferences(Prefs.NAME, Context.MODE_PRIVATE)
+    /** Chốt ở [begin] để bật/tắt giữa chừng không tạo ra file zip thiếu nội dung. */
+    private var enabled = false
 
     /** Bắt đầu một trang mới. */
     fun begin() {
+        enabled = prefs.getBoolean(Prefs.DEBUG_ZIP, true)
         stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         log.setLength(0)
         entries.clear()
     }
 
     fun line(s: String) {
-        log.append(s).append('\n')
+        if (enabled) log.append(s).append('\n')
         Log.d("MangaDebug", s)
     }
 
     /** Nén ngay thành byte (bitmap có thể bị recycle sau đó). [jpeg] = true cho ảnh lớn không cần lossless. */
     fun saveBitmap(name: String, bmp: Bitmap, jpeg: Boolean = false) {
+        if (!enabled) return
         try {
             val out = ByteArrayOutputStream()
             if (jpeg) bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
@@ -55,6 +61,7 @@ class DebugDump(private val context: Context) {
 
     /** Vẽ các khung có nhãn lên bản sao của [bmp] rồi lưu, để nhìn thấy app đang "thấy" chữ ở đâu. */
     fun saveAnnotated(name: String, bmp: Bitmap, items: List<Pair<String, Box>>) {
+        if (!enabled) return
         try {
             val soft = bmp.copy(Bitmap.Config.ARGB_8888, true)
             val c = Canvas(soft)

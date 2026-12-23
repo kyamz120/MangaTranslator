@@ -9,7 +9,7 @@
 
     <application
         android:label="Manga Dịch"
-        android:icon="@android:drawable/sym_def_app_icon"
+        android:icon="@mipmap/ic_launcher"
         android:theme="@style/Theme.AppCompat.DayNight.DarkActionBar">
 
         <activity android:name=".MainActivity" android:exported="true">

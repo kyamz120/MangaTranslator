@@ -26,6 +26,7 @@ object Prefs {
     const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
     const val SOURCE = "source_lang"  // "ja" | "zh"
     const val RTL = "rtl"              // true = đọc từ phải sang trái
+    const val DEBUG_ZIP = "debug_zip"  // true = lưu file zip kiểm tra sau mỗi lần dịch
 }
 
 /** Ngôn ngữ gốc của truyện: "ja" (tiếng Nhật) hoặc "zh" (tiếng Trung giản thể). */

@@ -5,19 +5,20 @@ import android.graphics.drawable.GradientDrawable
 import android.widget.LinearLayout
 import android.widget.TextView
 
-/** Menu nhỏ hiện ra khi bấm giữ nút 訳: chọn ngôn ngữ dịch ra, ngôn ngữ gốc của truyện, hoặc dừng ứng dụng. */
+/** Menu nhỏ hiện ra khi bấm giữ nút 訳: chọn ngôn ngữ dịch ra, ngôn ngữ gốc của truyện, bật/tắt lưu zip kiểm tra, hoặc dừng ứng dụng. */
 object QuickMenu {
     val TARGETS = listOf("vi" to "Tiếng Việt", "en" to "English")
     val SOURCES = listOf("ja" to "Tiếng Nhật", "zh" to "Tiếng Trung giản thể")
     const val WIDTH_DP = 220
     /** Chiều cao ước lượng (dp), chỉ dùng để menu không tràn khỏi đáy màn hình. */
-    const val HEIGHT_DP = 330
+    const val HEIGHT_DP = 380
 
     fun targetName(key: String) = TARGETS.firstOrNull { it.first == key }?.second ?: key
 
     fun build(
         ctx: Context, target: String, source: String,
-        onTarget: (String) -> Unit, onSource: (String) -> Unit, onStop: () -> Unit
+        onTarget: (String) -> Unit, onSource: (String) -> Unit,
+        debugZip: Boolean, onDebugZip: (Boolean) -> Unit, onStop: () -> Unit
     ): LinearLayout {
         val d = ctx.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
@@ -51,6 +52,14 @@ object QuickMenu {
 
         section("Dịch ra", TARGETS, target, onTarget)
         section("Ngôn ngữ truyện (đang dịch)", SOURCES, source, onSource)
+
+        box.addView(TextView(ctx).apply {
+            text = (if (debugZip) "☑  " else "☐  ") + "Lưu zip kiểm tra"
+            textSize = 16f
+            setTextColor(if (debugZip) 0xFFFF8A80.toInt() else 0xFFFFFFFF.toInt())
+            setPadding(dp(4), dp(14), dp(4), dp(10))
+            setOnClickListener { onDebugZip(!debugZip) }
+        })
 
         // Đường kẻ + nút dừng ứng dụng (tắt nút nổi, dừng chụp màn hình)
         box.addView(android.view.View(ctx).apply {

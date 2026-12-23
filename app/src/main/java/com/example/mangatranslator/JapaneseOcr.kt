@@ -430,7 +430,6 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
 
     companion object {
         /** Ghi ảnh + báo cáo OCR từng lượt vào Download/MangaDebug (chậm hơn, chỉ bật khi cần tìm lỗi). */
-        const val DEBUG_DUMP = true
         /**
          * Đưa từng cột (cắt riêng) vào ML Kit. Mặc định TẮT: thử thực tế ML Kit gần như không đọc được
          * ảnh cắt một cột (0/11 cột). Cột vẫn được dùng làm khung ở chế độ Gemini kết hợp (không cần ML Kit).

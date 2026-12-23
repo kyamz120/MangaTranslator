@@ -49,7 +49,7 @@ Cả hai chế độ Gemini gửi `safetySettings` với ngưỡng thấp nhất
 - Chữ viết tay, chữ hiệu ứng (SFX) và chữ rất nhỏ nhận dạng kém.
 
 ## Debug OCR
-`JapaneseOcr.DEBUG_DUMP = true` (mặc định bật): mỗi lần bấm 訳, app lưu vào thư mục **Download/MangaDebug** (Android 10+; Android 8-9: `Android/data/<package>/files/debug`): ảnh chụp (`00-screen`), ảnh sau tiền xử lý của từng lượt/ô (`tileN-enhanced|outline`) và `*-report.txt` ghi từng dòng chữ ML Kit đọc được ở mỗi lượt, vùng nào bị lọc/gộp, kết quả cuối. Dùng để biết OCR hỏng ở bước nào. Đặt `false` khi dùng bình thường (đỡ chậm).
+Công tắc **Lưu file zip kiểm tra** (màn hình chính hoặc menu bấm giữ nút 訳, mặc định bật): khi bật, mỗi lần bấm 訳, app lưu vào thư mục **Download/MangaDebug** (Android 10+; Android 8-9: `Android/data/<package>/files/debug`): ảnh chụp (`00-screen`), ảnh sau tiền xử lý của từng lượt/ô (`tileN-enhanced|outline`) và `*-report.txt` ghi từng dòng chữ ML Kit đọc được ở mỗi lượt, vùng nào bị lọc/gộp, kết quả cuối. Dùng để biết OCR hỏng ở bước nào. Tắt công tắc khi dùng bình thường (đỡ chậm).
 
 ## Lọc rác sau OCR
 `toBubbles` bỏ: furigana (dòng kana ngắn nhỏ hơn `FURIGANA_RATIO` = 0.6 lần dòng chính; khung chữ vẫn che cả furigana), chữ nhỏ hơn `MIN_CHAR_SIZE` = 22px (nút, biểu tượng), và chữ giao diện lẫn Latin/số (`571`, `018`, `m.facebook.com`). Điều chỉnh các hằng số này trong `JapaneseOcr.kt` nếu lọc nhầm.

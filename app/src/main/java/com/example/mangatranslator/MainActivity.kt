@@ -12,6 +12,7 @@ import android.view.View
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -22,6 +23,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var langGroup: RadioGroup
     private lateinit var sourceGroup: RadioGroup
     private lateinit var rtlCheck: CheckBox
+    private lateinit var debugZipSwitch: SwitchCompat
     private lateinit var engineGroup: RadioGroup
     private lateinit var apiKeyInput: EditText
     private lateinit var geminiKeyInput: EditText
@@ -43,11 +45,12 @@ class MainActivity : AppCompatActivity() {
     private val notifLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
-    /** Ngôn ngữ có thể đã đổi từ menu bấm giữ nút 訳: đọc lại để màn hình cài đặt không ghi đè bằng giá trị cũ. */
+    /** Ngôn ngữ và công tắc zip có thể đã đổi từ menu bấm giữ nút 訳: đọc lại để màn hình cài đặt không ghi đè bằng giá trị cũ. */
     override fun onResume() {
         super.onResume()
         syncRadio(langGroup, Prefs.TARGET, "vi")
         syncRadio(sourceGroup, Prefs.SOURCE, "ja")
+        debugZipSwitch.isChecked = prefs.getBoolean(Prefs.DEBUG_ZIP, true)
     }
 
     private fun syncRadio(g: RadioGroup, key: String, default: String) {
@@ -123,6 +126,15 @@ class MainActivity : AppCompatActivity() {
             setText(prefs.getString(Prefs.GEMINI_MODEL, Prefs.DEFAULT_GEMINI_MODEL))
         }
         root.addView(geminiModelInput)
+
+        // Lưu ngay khi gạt, không cần bấm lại "Bắt đầu"
+        debugZipSwitch = SwitchCompat(this).apply {
+            text = "Lưu file zip kiểm tra (Download/MangaDebug) sau mỗi lần dịch"
+            isChecked = prefs.getBoolean(Prefs.DEBUG_ZIP, true)
+            setPadding(0, pad / 2, 0, pad / 2)
+            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(Prefs.DEBUG_ZIP, on).apply() }
+        }
+        root.addView(debugZipSwitch)
 
         root.addView(button("Tải trước mô hình dịch offline") { downloadModel() })
         root.addView(button("Bắt đầu") { start() })
