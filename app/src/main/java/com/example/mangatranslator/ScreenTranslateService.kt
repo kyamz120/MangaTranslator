@@ -152,7 +152,7 @@ class ScreenTranslateService : Service() {
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xE0E53935.toInt())
+                setColor(0xE012897C.toInt())
             }
         }
         bubbleParams = WindowManager.LayoutParams(

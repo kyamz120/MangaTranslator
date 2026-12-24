@@ -43,7 +43,7 @@ object QuickMenu {
                 box.addView(TextView(ctx).apply {
                     text = (if (on) "✓  " else "     ") + name
                     textSize = 16f
-                    setTextColor(if (on) 0xFFFF8A80.toInt() else 0xFFFFFFFF.toInt())
+                    setTextColor(if (on) 0xFF6FD6C8.toInt() else 0xFFFFFFFF.toInt())
                     setPadding(dp(4), dp(10), dp(4), dp(10))
                     setOnClickListener { onPick(key) }
                 })
@@ -56,7 +56,7 @@ object QuickMenu {
         box.addView(TextView(ctx).apply {
             text = (if (debugZip) "☑  " else "☐  ") + "Lưu zip kiểm tra"
             textSize = 16f
-            setTextColor(if (debugZip) 0xFFFF8A80.toInt() else 0xFFFFFFFF.toInt())
+            setTextColor(if (debugZip) 0xFF6FD6C8.toInt() else 0xFFFFFFFF.toInt())
             setPadding(dp(4), dp(14), dp(4), dp(10))
             setOnClickListener { onDebugZip(!debugZip) }
         })
