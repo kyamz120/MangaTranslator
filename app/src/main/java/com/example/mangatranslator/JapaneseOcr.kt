@@ -27,11 +27,11 @@ import kotlin.math.min
 class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja") {
     /** Chọn bộ nhận dạng theo ngôn ngữ truyện: bộ tiếng Nhật đọc sai nhiều chữ Hán giản thể. */
     private val recognizer =
-        if (source == "zh") TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+        if (SourceLang.isChinese(source)) TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
         else TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
 
     /** Cỡ chữ tối thiểu: chữ Trung trong bóng thoại thường nhỏ hơn nên hạ ngưỡng. */
-    private val minCharSize get() = if (source == "zh") MIN_CHAR_SIZE_ZH else MIN_CHAR_SIZE
+    private val minCharSize get() = if (SourceLang.isChinese(source)) MIN_CHAR_SIZE_ZH else MIN_CHAR_SIZE
 
     private enum class Variant { ORIGINAL, ENHANCED, OUTLINE, INVERTED }
 
@@ -57,7 +57,7 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
      */
     suspend fun recognize(bitmap: Bitmap, columnBlocks: Boolean = false): List<TextBubble> {
         debug?.begin()
-        debug?.line("Ngôn ngữ truyện: ${if (source == "zh") "Trung giản thể (ML Kit Chinese)" else "Nhật (ML Kit Japanese)"}")
+        debug?.line("Ngôn ngữ truyện: ${SourceLang.name(source)}")
         debug?.line("Ảnh chụp ${bitmap.width}x${bitmap.height}; chế độ ${if (columnBlocks) "KẾT HỢP (khung theo cột)" else "ML Kit"}")
         debug?.saveBitmap("00-screen", bitmap)
         val all = mutableListOf<TextBubble>()
@@ -391,7 +391,7 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
      * Nếu bỏ hết thì giữ nguyên (khối chỉ có chữ nhỏ thì để bộ lọc cỡ chữ quyết định).
      */
     private fun dropFurigana(lines: List<Text.Line>, vertical: Boolean): List<Text.Line> {
-        if (lines.size < 2 || source == "zh") return lines
+        if (lines.size < 2 || SourceLang.isChinese(source)) return lines
         val maxSize = lines.maxOf { lineSize(it, vertical) }
         val kept = lines.filter {
             val small = lineSize(it, vertical) < maxSize * FURIGANA_RATIO
@@ -420,7 +420,7 @@ class JapaneseOcr(val debug: DebugDump? = null, private val source: String = "ja
                 '︒' -> '。'; '︑' -> '、'
                 '﹁' -> '「'; '﹂' -> '」'; '﹃' -> '『'; '﹄' -> '』'
                 '︵' -> '（'; '︶' -> '）'; '︙' -> '…'; '︰' -> '：'
-                '丨', '|', '｜', 'Ⅰ', 'l' -> if (vertical && source != "zh") 'ー' else c
+                '丨', '|', '｜', 'Ⅰ', 'l' -> if (vertical && !SourceLang.isChinese(source)) 'ー' else c
                 else -> c
             }
             if (mapped != null) sb.append(mapped)

@@ -24,17 +24,45 @@ object Prefs {
     const val GEMINI_KEY = "gemini_key"
     const val GEMINI_MODEL = "gemini_model"
     const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
-    const val SOURCE = "source_lang"  // "ja" | "zh"
+    const val SOURCE = "source_lang"  // "ja" | "zh" (giản thể) | "zht" (phồn thể)
     const val RTL = "rtl"              // true = đọc từ phải sang trái
     const val DEBUG_ZIP = "debug_zip"  // true = lưu file zip kiểm tra sau mỗi lần dịch
 }
 
 /** Ngôn ngữ gốc của truyện: "ja" (tiếng Nhật) hoặc "zh" (tiếng Trung giản thể). */
 object SourceLang {
-    fun name(src: String) = if (src == "zh") "tiếng Trung giản thể" else "tiếng Nhật"
+    fun isChinese(src: String) = src == "zh" || src == "zht"
+
+    /** Tên ngôn ngữ trong lời nhắc Gemini: không khẳng định trước giản thể hay phồn thể, để Gemini tự phân biệt. */
+    fun promptName(src: String) = if (isChinese(src)) "tiếng Trung" else name(src)
+
+    /** Dặn Gemini chép nguyên chữ ngôn ngữ khác (không dịch hay bỏ qua), để [LanguageCheck] phát hiện được. */
+    fun foreignRule(src: String) = " Nếu chữ truyện KHÔNG phải ${promptName(src)}, vẫn đọc đủ, ghi text đúng " +
+        "nguyên văn bằng chính ngôn ngữ đó (không đổi sang ${promptName(src)}) và vẫn dịch bình thường. "
+
+    /** Quy tắc phân biệt giản thể / phồn thể, dùng chung cho mọi lời gọi Gemini. Rỗng nếu truyện không phải tiếng Trung. */
+    fun scriptRule(src: String): String {
+        if (!isChinese(src)) return ""
+        val hint = if (src == "zht") "PHỒN THỂ" else "GIẢN THỂ"
+        return " PHÂN BIỆT CHỮ HÁN: hãy tự xác định truyện dùng chữ GIẢN THỂ hay PHỒN THỂ dựa trên nét chữ thật " +
+            "(ví dụ giản/phồn: 这/這, 说/說, 国/國, 们/們, 爱/愛, 后/後). Người dùng chọn $hint, đó chỉ là gợi ý: " +
+            "nếu chữ thật khác thì theo chữ thật. Chữ gốc phải được giữ đúng từng ký tự, TUYỆT ĐỐI không chuyển " +
+            "giản thể thành phồn thể hay ngược lại, không đổi sang chữ Hán kiểu Nhật. Bản OCR có thể lẫn hai kiểu " +
+            "chữ do nhận nhầm. Khi dịch, hiểu từ ngữ theo đúng cách dùng của vùng tương ứng (truyện phồn thể thường " +
+            "theo cách nói Đài Loan hoặc Hồng Kông, có thể có từ Quảng Đông). "
+    }
+    fun name(src: String) = when (src) {
+        "zh" -> "tiếng Trung giản thể"
+        "zht" -> "tiếng Trung phồn thể"
+        else -> "tiếng Nhật"
+    }
     fun mlKit(src: String): String =
-        if (src == "zh") TranslateLanguage.CHINESE else TranslateLanguage.JAPANESE
-    fun cloud(src: String) = if (src == "zh") "zh-CN" else "ja"
+        if (isChinese(src)) TranslateLanguage.CHINESE else TranslateLanguage.JAPANESE
+    fun cloud(src: String) = when (src) {
+        "zh" -> "zh-CN"
+        "zht" -> "zh-TW"
+        else -> "ja"
+    }
 }
 
 /** Thông tin trang truyện đi kèm các bóng thoại (để bộ dịch hiểu bố cục). */
@@ -168,7 +196,7 @@ class GeminiTranslator(
 
     private suspend fun callOnce(bubbles: List<TextBubble>, page: PageInfo): List<String> = withContext(Dispatchers.IO) {
         val langName = if (target == "vi") "tiếng Việt" else "English"
-        val srcName = SourceLang.name(source)
+        val srcName = SourceLang.promptName(source)
         val direction = if (page.rightToLeft) "phải sang trái, từ trên xuống (manga)"
                         else "trái sang phải, từ trên xuống"
         val system = "Bạn là dịch giả manga chuyên nghiệp. Bạn nhận một trang truyện đã được OCR, gồm nhiều bóng thoại, " +
@@ -181,7 +209,7 @@ class GeminiTranslator(
             "Nhiệm vụ: DỊCH từng bóng thoại sang $langName tự nhiên, ngắn gọn (bóng thoại nhỏ nên cần ngắn). " +
             "Tuyệt đối không giữ nguyên $srcName. Mỗi bóng thoại dịch độc lập, KHÔNG gộp hay tách bóng thoại. " +
             "Chỉ trả về mảng JSON gồm đúng ${bubbles.size} đối tượng {\"id\": số, \"translation\": chuỗi}, " +
-            "mỗi id đầu vào xuất hiện đúng một lần, không giải thích."
+            "mỗi id đầu vào xuất hiện đúng một lần, không giải thích." + SourceLang.scriptRule(source)
         val payload = JSONObject()
             .put("page", JSONObject()
                 .put("width_px", page.width)

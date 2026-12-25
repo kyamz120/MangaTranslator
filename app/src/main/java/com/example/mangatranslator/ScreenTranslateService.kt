@@ -28,6 +28,10 @@ class ScreenTranslateService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_DATA = "data"
         const val ACTION_STOP = "stop"
+        /** Màn hình chính dùng để đổi nút Bắt đầu / Dừng. */
+        var isRunning = false
+            private set
+        var onRunningChanged: (() -> Unit)? = null
         private const val CHANNEL = "manga_translate"
         private const val NOTIF_ID = 1
     }
@@ -69,6 +73,8 @@ class ScreenTranslateService : Service() {
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val proj = mpm.getMediaProjection(code, data)
             projection = proj
+            isRunning = true
+            onRunningChanged?.invoke()
             capturer = ScreenCapturer(this, proj) { scope.launch { stopSelf() } }
             val sp = getSharedPreferences(Prefs.NAME, MODE_PRIVATE)
             BubbleOps.RIGHT_TO_LEFT = sp.getBoolean(Prefs.RTL, true)
@@ -146,7 +152,8 @@ class ScreenTranslateService : Service() {
         val d = resources.displayMetrics.density
         val size = (56 * d).toInt()
         val view = TextView(this).apply {
-            text = "訳"
+            foreground = getDrawable(R.drawable.ic_stat_translate)
+            foregroundGravity = Gravity.CENTER
             textSize = 22f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -280,17 +287,25 @@ class ScreenTranslateService : Service() {
                 bubble?.visibility = View.VISIBLE
                 if (bmp == null) { toast("Không chụp được màn hình"); return@launch }
 
+                bubble?.foreground = null
                 bubble?.text = "…"
                 val items = try { translatePage(bmp) } finally { bmp.recycle(); flushDebug() }
-                if (items.isEmpty()) { toast("Không thấy chữ trong trang"); return@launch }
+                val source = getSharedPreferences(Prefs.NAME, MODE_PRIVATE).getString(Prefs.SOURCE, "ja")!!
+                if (items.isEmpty()) {
+                    toast("Không thấy chữ ${SourceLang.name(source)} trong trang. " +
+                        "Nếu truyện là ngôn ngữ khác, bấm giữ nút 訳 để đổi.")
+                    return@launch
+                }
                 showResult(items)
+                LanguageCheck.warning(items.map { it.first.text }, source)?.let { toast(it) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 toast("Lỗi: ${e.message}")
             } finally {
                 busy = false
-                bubble?.text = "訳"
+                bubble?.text = ""
+                bubble?.foreground = getDrawable(R.drawable.ic_stat_translate)
                 bubble?.visibility = View.VISIBLE
             }
         }
@@ -383,6 +398,8 @@ class ScreenTranslateService : Service() {
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
     override fun onDestroy() {
+        isRunning = false
+        onRunningChanged?.invoke()
         scope.cancel()
         handler.removeCallbacksAndMessages(null)
         hideMenu()

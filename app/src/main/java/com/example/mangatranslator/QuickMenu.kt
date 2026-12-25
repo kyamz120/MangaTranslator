@@ -1,6 +1,7 @@
 package com.example.mangatranslator
 
 import android.content.Context
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -8,12 +9,21 @@ import android.widget.TextView
 /** Menu nhỏ hiện ra khi bấm giữ nút 訳: chọn ngôn ngữ dịch ra, ngôn ngữ gốc của truyện, bật/tắt lưu zip kiểm tra, hoặc dừng ứng dụng. */
 object QuickMenu {
     val TARGETS = listOf("vi" to "Tiếng Việt", "en" to "English")
-    val SOURCES = listOf("ja" to "Tiếng Nhật", "zh" to "Tiếng Trung giản thể")
+    val SOURCES = listOf("ja" to "Tiếng Nhật", "zh" to "Tiếng Trung (giản thể)", "zht" to "Tiếng Trung (phồn thể)")
     const val WIDTH_DP = 220
     /** Chiều cao ước lượng (dp), chỉ dùng để menu không tràn khỏi đáy màn hình. */
-    const val HEIGHT_DP = 380
+    const val HEIGHT_DP = 430
 
     fun targetName(key: String) = TARGETS.firstOrNull { it.first == key }?.second ?: key
+
+    /** Icon vector bên trái chữ; [res] = 0 thì chừa chỗ trống để các dòng thẳng hàng. */
+    private fun TextView.icon(res: Int, color: Int) {
+        val size = (20 * resources.displayMetrics.density).toInt()
+        val d = if (res == 0) ColorDrawable(0) else context.getDrawable(res)!!.mutate().apply { setTint(color) }
+        d.setBounds(0, 0, size, size)
+        setCompoundDrawablesRelative(d, null, null, null)
+        compoundDrawablePadding = size / 2
+    }
 
     fun build(
         ctx: Context, target: String, source: String,
@@ -41,7 +51,8 @@ object QuickMenu {
             for ((key, name) in options) {
                 val on = key == current
                 box.addView(TextView(ctx).apply {
-                    text = (if (on) "✓  " else "     ") + name
+                    text = name
+                    icon(if (on) R.drawable.ic_check else 0, 0xFF6FD6C8.toInt())
                     textSize = 16f
                     setTextColor(if (on) 0xFF6FD6C8.toInt() else 0xFFFFFFFF.toInt())
                     setPadding(dp(4), dp(10), dp(4), dp(10))
@@ -54,7 +65,8 @@ object QuickMenu {
         section("Ngôn ngữ truyện (đang dịch)", SOURCES, source, onSource)
 
         box.addView(TextView(ctx).apply {
-            text = (if (debugZip) "☑  " else "☐  ") + "Lưu zip kiểm tra"
+            text = "Lưu zip kiểm tra: " + if (debugZip) "Bật" else "Tắt"
+            icon(if (debugZip) R.drawable.ic_check else 0, 0xFF6FD6C8.toInt())
             textSize = 16f
             setTextColor(if (debugZip) 0xFF6FD6C8.toInt() else 0xFFFFFFFF.toInt())
             setPadding(dp(4), dp(14), dp(4), dp(10))
@@ -68,7 +80,8 @@ object QuickMenu {
                 .apply { topMargin = dp(8); bottomMargin = dp(2) }
         })
         box.addView(TextView(ctx).apply {
-            text = "⏹  Dừng ứng dụng"
+            text = "Dừng ứng dụng"
+            icon(R.drawable.ic_stop, 0xFFFF5252.toInt())
             textSize = 16f
             setTextColor(0xFFFF5252.toInt())
             setPadding(dp(4), dp(10), dp(4), dp(10))

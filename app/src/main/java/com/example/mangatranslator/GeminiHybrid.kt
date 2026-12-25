@@ -189,10 +189,8 @@ class GeminiHybridTranslator(
         page: Bitmap, bubbles: List<TextBubble>, shots: Shots, finalAttempt: Boolean
     ): List<Pair<TextBubble, String>> = withContext(Dispatchers.IO) {
         val langName = if (target == "vi") "tiếng Việt" else "English"
-        val srcName = SourceLang.name(source)
-        val zhNote = if (source == "zh")
-            "Chữ Hán trong truyện là GIẢN THỂ: ghi text đúng chữ giản thể như trong ảnh, TUYỆT ĐỐI không đổi sang tiếng Nhật, " +
-            "không đổi sang phồn thể, không dịch sang ngôn ngữ khác trong text. " else ""
+        val srcName = SourceLang.promptName(source)
+        val zhNote = SourceLang.scriptRule(source)
         val missedRule = if (RECOVER_MISSED)
             "Sau khi xử lý các vùng đã đánh số, hãy nhìn ảnh toàn trang và liệt kê trong missed MỌI chữ truyện " +
             "(bóng thoại, ô dẫn truyện, chữ ngoài bóng) chưa nằm trong khung của vùng id nào (khung mỗi vùng được ghi trong mô tả). " +
@@ -264,7 +262,7 @@ class GeminiHybridTranslator(
             .put("required", JSONArray().put("regions").put("missed"))
 
         val body = JSONObject()
-            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system + GeminiSafety.FAITHFUL_RULE))))
+            .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system + SourceLang.foreignRule(source) + GeminiSafety.FAITHFUL_RULE))))
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
             .put("safetySettings", GeminiSafety.settings())
             .put("generationConfig", JSONObject()
@@ -367,7 +365,7 @@ class GeminiHybridTranslator(
     /** Một lần gọi chỉ có chữ: viết lại bản dịch của các vùng [bad] (chỉ số trong danh sách → (khung, bản dịch)) cho sạch chữ Hán/Nhật. */
     private suspend fun callRepair(bad: List<Pair<Int, Pair<TextBubble, String>>>): Map<Int, String> = withContext(Dispatchers.IO) {
         val langName = if (target == "vi") "tiếng Việt" else "English"
-        val system = "Bạn là dịch giả manga chuyên nghiệp. Mỗi mục gồm: id, text gốc (${SourceLang.name(source)}) và bản dịch hiện tại " +
+        val system = "Bạn là dịch giả manga chuyên nghiệp. Mỗi mục gồm: id, text gốc (${SourceLang.promptName(source)}) và bản dịch hiện tại " +
             "còn sót chữ Hán/Nhật/Trung lẫn trong câu $langName. Hãy viết lại bản dịch HOÀN TOÀN bằng $langName: dịch nghĩa " +
             "các từ còn sót (tên riêng thì phiên âm), giữ nguyên phần đã dịch tốt, giữ nguyên xuống dòng và dấu câu. " +
             "Chỉ trả về MỘT đối tượng JSON {\"items\": [{\"id\": số, \"translation\": chuỗi}, ...]}, đúng mỗi id một lần, không giải thích." +

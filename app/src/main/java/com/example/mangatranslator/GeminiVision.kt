@@ -57,8 +57,8 @@ class GeminiVisionTranslator(
     private suspend fun callOnce(jpegBase64: String, w: Int, h: Int): List<Pair<TextBubble, String>> =
         withContext(Dispatchers.IO) {
             val langName = if (target == "vi") "tiếng Việt" else "English"
-            val srcName = SourceLang.name(source)
-            val zhNote = if (source == "zh") "Chữ Hán trong truyện là GIẢN THỂ: ghi text đúng chữ giản thể trong ảnh, không đổi sang tiếng Nhật hay phồn thể. " else ""
+            val srcName = SourceLang.promptName(source)
+            val zhNote = SourceLang.scriptRule(source)
             val direction = if (BubbleOps.RIGHT_TO_LEFT) "phải sang trái, từ trên xuống (manga)"
                             else "trái sang phải, từ trên xuống"
             val system = "Bạn là dịch giả manga chuyên nghiệp kiêm công cụ OCR. Bạn nhận ảnh chụp màn hình một trang truyện " +
@@ -77,7 +77,7 @@ class GeminiVisionTranslator(
                 "Chỉ trả về mảng JSON, không giải thích. Nếu không có chữ truyện nào, trả về mảng rỗng."
 
             val body = JSONObject()
-                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system + GeminiSafety.FAITHFUL_RULE))))
+                .put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", system + SourceLang.foreignRule(source) + GeminiSafety.FAITHFUL_RULE))))
                 .put("contents", JSONArray().put(JSONObject()
                     .put("role", "user")
                     .put("parts", JSONArray()

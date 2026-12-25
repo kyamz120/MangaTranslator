@@ -10,6 +10,7 @@ import android.graphics.drawable.StateListDrawable
 import android.text.SpannableString
 import android.text.method.PasswordTransformationMethod
 import android.text.style.ForegroundColorSpan
+import android.text.style.ImageSpan
 import android.text.style.RelativeSizeSpan
 import android.view.Gravity
 import android.media.projection.MediaProjectionManager
@@ -40,9 +41,10 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy { getSharedPreferences(Prefs.NAME, MODE_PRIVATE) }
     private lateinit var langGroup: RadioGroup
     private lateinit var sourceGroup: RadioGroup
-    private lateinit var rtlCheck: CheckBox
+    private lateinit var rtlSwitch: SwitchCompat
     private lateinit var debugZipSwitch: SwitchCompat
     private lateinit var engineGroup: RadioGroup
+    private lateinit var runButton: Button
     private lateinit var apiKeyInput: EditText
     private lateinit var geminiKeyInput: EditText
     private lateinit var geminiModelInput: EditText
@@ -64,8 +66,33 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     /** Ngôn ngữ và công tắc zip có thể đã đổi từ menu bấm giữ nút 訳: đọc lại để màn hình cài đặt không ghi đè bằng giá trị cũ. */
+    /** Một nút duy nhất: chưa chạy thì "Bắt đầu", đang chạy thì "Dừng". */
+    private fun updateRunButton() {
+        val on = ScreenTranslateService.isRunning
+        val color = if (on) 0xFFD32F2F.toInt() else TEAL
+        runButton.text = if (on) "Dừng" else "Bắt đầu"
+        runButton.background = shape(color, 24, color)
+        runButton.icon(if (on) R.drawable.ic_stop else R.drawable.ic_play, Color.WHITE)
+    }
+
+    /** Đặt icon sát chữ, cả cụm nằm giữa nút. */
+    private fun Button.icon(res: Int, color: Int) {
+        val d = getDrawable(res)!!.mutate().apply { setTint(color); setBounds(0, 0, dp(20), dp(20)) }
+        val s = SpannableString("  $text")
+        s.setSpan(ImageSpan(d, ImageSpan.ALIGN_BOTTOM), 0, 1, 0)
+        isAllCaps = false
+        text = s
+    }
+
+    override fun onPause() {
+        ScreenTranslateService.onRunningChanged = null
+        super.onPause()
+    }
+
     override fun onResume() {
         super.onResume()
+        ScreenTranslateService.onRunningChanged = { updateRunButton() }
+        updateRunButton()
         syncRadio(langGroup, Prefs.TARGET, "vi")
         syncRadio(sourceGroup, Prefs.SOURCE, "ja")
         debugZipSwitch.isChecked = prefs.getBoolean(Prefs.DEBUG_ZIP, true)
@@ -84,10 +111,15 @@ class MainActivity : AppCompatActivity() {
         window.statusBarColor = Color.WHITE
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
 
-        sourceGroup = chips(listOf("ja" to "🇯🇵 Tiếng Nhật", "zh" to "🇨🇳 Tiếng Trung giản thể"),
-            prefs.getString(Prefs.SOURCE, "ja")!!)
-        langGroup = chips(listOf("vi" to "🇻🇳 Tiếng Việt", "en" to "🇬🇧 English"),
-            prefs.getString(Prefs.TARGET, "vi")!!)
+        sourceGroup = chips(listOf(
+            Triple("ja", "Tiếng Nhật", R.drawable.flag_jp),
+            Triple("zh", "Tiếng Trung\n(giản thể)", R.drawable.flag_cn),
+            Triple("zht", "Tiếng Trung\n(phồn thể)", R.drawable.flag_tw)
+        ), prefs.getString(Prefs.SOURCE, "ja")!!)
+        langGroup = chips(listOf(
+            Triple("vi", "Tiếng Việt", R.drawable.flag_vn),
+            Triple("en", "English", R.drawable.flag_gb)
+        ), prefs.getString(Prefs.TARGET, "vi")!!)
         engineGroup = engines(prefs.getString(Prefs.ENGINE, "mlkit")!!)
 
         apiKeyInput = input(prefs.getString(Prefs.API_KEY, "")!!, true)
@@ -109,8 +141,9 @@ class MainActivity : AppCompatActivity() {
 
         val content = column().apply { setPadding(dp(16), dp(12), dp(16), dp(12)) }
         content.addView(TextView(this).apply {
-            text = "Bấm “Bắt đầu”, cấp quyền hiển thị trên ứng dụng khác và quyền chụp màn hình. " +
-                "Một nút tròn 訳 sẽ nổi trên màn hình: mở manga, bấm nút để dịch. Chạm vào bản dịch để tắt."
+            text = "Bấm “Bắt đầu”, cấp quyền hiển thị trên ứng dụng khác và quyền chụp màn hình.\n" +
+                "Một nút tròn 訳 sẽ nổi trên màn hình: mở manga, bấm nút để dịch.\n" +
+                "Chạm vào bản dịch để tắt."
             textSize = 14f
             setTextColor(0xFF0B5D54.toInt())
             setPadding(dp(16), dp(14), dp(16), dp(14))
@@ -127,25 +160,16 @@ class MainActivity : AppCompatActivity() {
 
         content.addView(card("Bộ dịch", engineGroup, cloudBox, geminiBox), spaced())
 
-        rtlCheck = CheckBox(this).apply {
-            text = "Đọc từ phải sang trái (manga). Bỏ chọn với manhua/webtoon đọc trái sang phải"
-            textSize = 14f
-            buttonTintList = ColorStateList.valueOf(TEAL)
-            isChecked = prefs.getBoolean(Prefs.RTL, true)
-        }
+        rtlSwitch = toggle("Đọc từ phải sang trái (manga). Tắt với manhua/webtoon đọc trái sang phải",
+            prefs.getBoolean(Prefs.RTL, true))
         // Lưu ngay khi gạt, không cần bấm lại "Bắt đầu"
-        debugZipSwitch = SwitchCompat(this).apply {
-            text = "Lưu file zip kiểm tra (Download/MangaDebug) sau mỗi lần dịch"
-            textSize = 14f
-            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-            thumbTintList = ColorStateList(states, intArrayOf(TEAL, 0xFFF1F1F1.toInt()))
-            trackTintList = ColorStateList(states, intArrayOf(0x8012897C.toInt(), 0x55000000))
-            isChecked = prefs.getBoolean(Prefs.DEBUG_ZIP, true)
-            setPadding(dp(4), dp(10), 0, dp(10))
-            setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(Prefs.DEBUG_ZIP, on).apply() }
-        }
+        debugZipSwitch = toggle("Lưu file zip kiểm tra (Download/MangaDebug) sau mỗi lần dịch",
+            prefs.getBoolean(Prefs.DEBUG_ZIP, true))
+        debugZipSwitch.setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean(Prefs.DEBUG_ZIP, on).apply() }
+
         val download = pill("Tải trước mô hình dịch offline", TEAL_LIGHT, TEAL) { downloadModel() }
-        content.addView(card("Tùy chọn", rtlCheck, debugZipSwitch, download))
+        download.icon(R.drawable.ic_download, TEAL)
+        content.addView(card("Tùy chọn", rtlSwitch, debugZipSwitch, download))
 
         val header = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -163,15 +187,16 @@ class MainActivity : AppCompatActivity() {
             })
         }
         // Thanh nút cố định ở đáy, không bị cuộn mất
+        runButton = pill("", TEAL, Color.WHITE) {
+            if (ScreenTranslateService.isRunning) startService(
+                Intent(this, ScreenTranslateService::class.java).setAction(ScreenTranslateService.ACTION_STOP))
+            else start()
+        }
         val actions = LinearLayout(this).apply {
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            addView(pill("▶  Bắt đầu", TEAL, Color.WHITE) { start() },
-                LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(10) })
-            addView(pill("■  Dừng", Color.WHITE, 0xFFD32F2F.toInt()) {
-                startService(Intent(context, ScreenTranslateService::class.java)
-                    .setAction(ScreenTranslateService.ACTION_STOP))
-            }, LinearLayout.LayoutParams(dp(112), dp(48)))
+            addView(runButton, LinearLayout.LayoutParams(MATCH, dp(48)))
         }
+        updateRunButton()
         setContentView(column().apply {
             setBackgroundColor(0xFFF5F7F8.toInt())
             addView(header)
@@ -214,7 +239,7 @@ class MainActivity : AppCompatActivity() {
         prefs.edit()
             .putString(Prefs.TARGET, selected(langGroup))
             .putString(Prefs.SOURCE, selected(sourceGroup))
-            .putBoolean(Prefs.RTL, rtlCheck.isChecked)
+            .putBoolean(Prefs.RTL, rtlSwitch.isChecked)
             .putString(Prefs.ENGINE, selected(engineGroup))
             .putString(Prefs.API_KEY, apiKeyInput.text.toString().trim())
             .putString(Prefs.GEMINI_KEY, geminiKeyInput.text.toString().trim())
@@ -264,9 +289,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Các lựa chọn dạng ô bo tròn xếp dọc, ô đang chọn có nền và viền xanh. */
-    private fun chips(options: List<Pair<String, String>>, current: String) = RadioGroup(this).apply {
-        options.forEach { (key, title) ->
+    private fun chips(options: List<Triple<String, String, Int>>, current: String) = RadioGroup(this).apply {
+        options.forEach { (key, title, flag) ->
             val rb = radio(key, title).apply {
+                setCompoundDrawablesRelativeWithIntrinsicBounds(flag, 0, 0, 0)
+                compoundDrawablePadding = dp(6)
                 background = StateListDrawable().apply {
                     addState(intArrayOf(android.R.attr.state_checked), shape(TEAL_LIGHT, 22, TEAL))
                     addState(intArrayOf(), shape(Color.WHITE, 22, 0xFFCFD6D9.toInt()))
@@ -320,9 +347,9 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
             background = shape(Color.WHITE, 8, 0xFF9AA5AA.toInt())
             addView(edit, LinearLayout.LayoutParams(0, WRAP, 1f))
-            if (secret) addView(TextView(context).apply {
-                text = "👁"
-                textSize = 18f
+            if (secret) addView(ImageView(context).apply {
+                setImageResource(R.drawable.ic_eye)
+                setColorFilter(0xFF66737A.toInt())
                 contentDescription = "Hiện hoặc ẩn key"
                 setPadding(dp(12), dp(8), dp(12), dp(8))
                 setOnClickListener {
@@ -330,9 +357,23 @@ class MainActivity : AppCompatActivity() {
                     edit.transformationMethod =
                         if (hidden) null else PasswordTransformationMethod.getInstance()
                     edit.setSelection(edit.text.length)
+                    setImageResource(if (hidden) R.drawable.ic_eye_off else R.drawable.ic_eye)
                 }
             })
         })
+    }
+
+    /** Công tắc dùng chung cho mọi tuỳ chọn bật/tắt. */
+    private fun toggle(label: String, on: Boolean) = SwitchCompat(this).apply {
+        text = label
+        textSize = 14f
+        setTextColor(INK)
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        thumbTintList = ColorStateList(states, intArrayOf(TEAL, 0xFFF1F1F1.toInt()))
+        trackTintList = ColorStateList(states, intArrayOf(0x8012897C.toInt(), 0x55000000))
+        isChecked = on
+        switchPadding = dp(12)
+        setPadding(dp(4), dp(10), 0, dp(10))
     }
 
     private fun pill(t: String, fill: Int, textColor: Int, onClick: () -> Unit) = Button(this).apply {
